@@ -1,58 +1,73 @@
 #!/bin/bash
+set -euo pipefail
 
-# Set your GitHub repository details
-UserOrOrg="MetaCubeX"  # Replace with the GitHub username or organization
-Repository="mihomo" # Replace with the GitHub repository name
-ApiUrl="https://api.github.com/repos/$UserOrOrg/$Repository/releases" # GitHub API URL for the releases
+# Check dependencies
+for cmd in curl jq gunzip; do
+    if ! command -v "$cmd" &> /dev/null; then
+        echo "Error: $cmd is required but not installed." >&2
+        exit 1
+    fi
+done
 
-current_version=$(~/mihomo/mihomo -v | grep "Mihomo" | awk '{print $3}')
-echo "Current version is $current_version"
+# GitHub repository details
+readonly USER_OR_ORG="MetaCubeX"
+readonly REPOSITORY="mihomo"
+readonly API_URL="https://api.github.com/repos/${USER_OR_ORG}/${REPOSITORY}/releases"
 
+# Get current version
+current_version=$("${MIHOMO_DIR}/mihomo" -v | grep "Mihomo" | awk '{print $3}')
+echo "Current version: ${current_version}"
 
-# Use curl to call the GitHub API and jq to parse JSON for releases
-LatestRelease=$(curl -s $ApiUrl | jq -r '[.[] | select(.prerelease == false)] | first | .tag_name')
-echo "Latest release is $LatestRelease"
+# Fetch releases once and cache
+releases_json=$(curl -s "${API_URL}")
 
-if [ "$current_version" == "$LatestRelease" ]; then
-    echo "No new version available."
-    exit
+# Get latest stable release
+latest_release=$(echo "${releases_json}" | jq -r '[.[] | select(.prerelease == false)] | first | .tag_name')
+echo "Latest release: ${latest_release}"
+
+if [[ "${current_version}" == "${latest_release}" ]]; then
+    echo "Already up to date."
+    exit 0
 fi
 
 # Ask user whether to continue
-read -p "Do you want to download and extract this version? (y/n) " userResponse
-if [ "$userResponse" != "y" ]; then
-    echo "Operation cancelled by user."
-    exit
+read -rp "Download and install ${latest_release}? (y/n) " user_response
+if [[ "${user_response}" != "y" ]]; then
+    echo "Operation cancelled."
+    exit 0
 fi
 
-# Find the download URL for the specific file
-FileName="mihomo-linux-amd64-${LatestRelease}.gz"
-FileUrl=$(curl -s $ApiUrl | jq -r --arg FILE "$FileName" '.[] | select(.prerelease == false) | .assets[] | select(.name == $FILE) | .browser_download_url')
-echo "Download URL: $FileUrl"
+# Find download URL
+file_name="mihomo-linux-amd64-${latest_release}.gz"
+file_url=$(echo "${releases_json}" | jq -r --arg FILE "${file_name}" \
+    '.[] | select(.prerelease == false) | .assets[] | select(.name == $FILE) | .browser_download_url' | head -1)
 
-# Check if the file URL was found
-if [ -z "$FileUrl" ]; then
-    echo "File $FileName not found in the latest release."
-    exit
+if [[ -z "${file_url}" ]]; then
+    echo "Error: ${file_name} not found in release assets." >&2
+    exit 1
+fi
+echo "Download URL: ${file_url}"
+
+# Download and extract
+tmp_dir=$(mktemp -d)
+trap 'rm -rf "${tmp_dir}"' EXIT
+
+output_path="${tmp_dir}/${file_name}"
+curl -L "${file_url}" -o "${output_path}"
+echo "Downloaded ${file_name}"
+
+gunzip "${output_path}"
+extract_path="${output_path%.gz}"
+
+# Stop, update, and restart mihomo
+if pkill mihomo 2>/dev/null; then
+    echo "Stopped mihomo"
+    sleep 1
 fi
 
-# Download the file
-OutputPath="./$FileName" # Specify the path where the file will be saved
-curl -L $FileUrl -o $OutputPath
-echo "Downloaded $FileName to $OutputPath"
+mv "${extract_path}" "${MIHOMO_DIR}/mihomo"
+chmod +x "${MIHOMO_DIR}/mihomo"
+echo "Installed new version"
 
-# Extract the file
-DestinationFolder="${MIHOMO_DIR}" # Replace with the desired destination folder
-ExtractPath="./${FileName%.gz}"
-echo $ExtractPath
-gunzip $OutputPath
-
-# Custom commands to kill and run mihomo (replace with actual commands if needed)
-pkill mihomo 
-echo "Terminated mihomo"
-sleep 1
-mv $ExtractPath "$DestinationFolder/mihomo"
-chmod +x "$DestinationFolder/mihomo"
-
-nohup ~/mihomo/mihomo -d ~/mihomo > ~/mihomo/mihomo.log 2>&1 &
+nohup "${MIHOMO_DIR}/mihomo" -d "${MIHOMO_DIR}" > "${MIHOMO_DIR}/runtime.log" 2>&1 &
 echo "Started mihomo"
