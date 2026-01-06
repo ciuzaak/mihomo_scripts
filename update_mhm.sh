@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
+# Load common functions
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/common.sh"
+validate_env
+
 # Check dependencies
 for cmd in curl jq gunzip; do
     if ! command -v "$cmd" &> /dev/null; then
@@ -20,6 +25,12 @@ echo "Current version: ${current_version}"
 
 # Fetch releases once and cache
 releases_json=$(curl -s "${API_URL}")
+
+# Validate API response
+if [[ -z "${releases_json}" ]] || ! echo "${releases_json}" | jq -e 'type == "array"' > /dev/null 2>&1; then
+    echo "Error: Failed to fetch releases from GitHub API" >&2
+    exit 1
+fi
 
 # Get latest stable release
 latest_release=$(echo "${releases_json}" | jq -r '[.[] | select(.prerelease == false)] | first | .tag_name')
@@ -53,7 +64,8 @@ tmp_dir=$(mktemp -d)
 trap 'rm -rf "${tmp_dir}"' EXIT
 
 output_path="${tmp_dir}/${file_name}"
-curl -L "${file_url}" -o "${output_path}"
+echo "Downloading ${file_name}..."
+curl -L --progress-bar "${file_url}" -o "${output_path}"
 echo "Downloaded ${file_name}"
 
 gunzip "${output_path}"
@@ -71,3 +83,4 @@ echo "Installed new version"
 
 nohup "${MIHOMO_DIR}/mihomo" -d "${MIHOMO_DIR}" > "${MIHOMO_DIR}/runtime.log" 2>&1 &
 echo "Started mihomo"
+

@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
+# Load common functions
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/common.sh"
+validate_env
+
 # Parse arguments
 while [[ "$#" -gt 0 ]]; do
     case "$1" in
@@ -8,15 +13,19 @@ while [[ "$#" -gt 0 ]]; do
             rm -rf "${MIHOMO_DIR}/rule_provider" "${MIHOMO_DIR}/ASN.mmdb" "${MIHOMO_DIR}/geoip.metadb"
             echo "Flushed cache files"
             ;;
-        *) ;;
+        -h|--help)
+            echo "Usage: $0 [-f|--flush]"
+            echo "  -f, --flush  Remove cached files before restart"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            echo "Use -h or --help for usage information" >&2
+            exit 1
+            ;;
     esac
     shift
 done
 
 # Restart mihomo
-if pkill mihomo 2>/dev/null; then
-    echo "Stopped mihomo"
-    sleep 1
-fi
-nohup "${MIHOMO_DIR}/mihomo" -d "${MIHOMO_DIR}" > "${MIHOMO_DIR}/runtime.log" 2>&1 &
-echo "Started mihomo"
+restart_mihomo
