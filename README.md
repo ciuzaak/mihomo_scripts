@@ -43,15 +43,14 @@ export MIHOMO_LINK="https://..."        # 订阅链接（sub_mhm.sh 需要）
 ### 更新 Mihomo 版本
 
 ```bash
-./update_mhm.sh
+bash update_mhm.sh
 ```
 
-> 会自动检测当前版本并与 GitHub 最新 release 对比
+> 脚本通过 GitHub Release 页面检查最新稳定版，确认后下载并安装 Linux amd64 版本。
 
 ## 依赖
 
 - `curl` - HTTP 请求
-- `jq` - JSON 解析（update_mhm.sh 需要）
 - `gunzip` - 解压（update_mhm.sh 需要）
 
 ## 文件结构
