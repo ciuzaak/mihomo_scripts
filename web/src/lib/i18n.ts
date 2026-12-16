@@ -1,19 +1,6 @@
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore, type Lang } from '../store/useAppStore';
 
-export type Lang = 'zh' | 'en';
-
-const STORAGE_KEY = 'mihomo-studio-lang';
-
-export function getInitialLang(): Lang {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved === 'zh' || saved === 'en') return saved;
-  return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-}
-
-export function persistLang(lang: Lang): void {
-  localStorage.setItem(STORAGE_KEY, lang);
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-}
+export type { Lang };
 
 const zh = {
   // Navigation & Views

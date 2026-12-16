@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import { getInitialLang, persistLang, type Lang } from '../lib/i18n';
 import {
   getInitialThemePreference,
   resolveTheme,
@@ -16,6 +15,21 @@ import type {
   ProxyNode,
   TrafficPoint,
 } from '../types/mihomo';
+
+export type Lang = 'zh' | 'en';
+
+const LANG_STORAGE_KEY = 'mihomo-studio-lang';
+
+function getInitialLang(): Lang {
+  const saved = localStorage.getItem(LANG_STORAGE_KEY);
+  if (saved === 'zh' || saved === 'en') return saved;
+  return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+}
+
+function persistLang(lang: Lang): void {
+  localStorage.setItem(LANG_STORAGE_KEY, lang);
+  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+}
 
 export interface ToastItem {
   id: string;
