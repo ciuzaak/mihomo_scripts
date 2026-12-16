@@ -1,0 +1,134 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #f5f6fa;
+  --bg-surface: rgba(255, 255, 255, 0.82);
+  --bg-surface-strong: #ffffff;
+  --bg-subtle: rgba(15, 23, 42, 0.045);
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #94a3b8;
+  --shadow-bento: 0 1px 2px rgba(15, 23, 42, 0.04), 0 12px 32px -12px rgba(15, 23, 42, 0.08);
+  --shadow-float: 0 20px 50px -15px rgba(15, 23, 42, 0.16);
+  --accent-aura-1: rgba(99, 102, 241, 0.14);
+  --accent-aura-2: rgba(6, 182, 212, 0.12);
+}
+
+.dark {
+  --bg-canvas: #090b12;
+  --bg-surface: rgba(18, 22, 35, 0.78);
+  --bg-surface-strong: #131826;
+  --bg-subtle: rgba(255, 255, 255, 0.05);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --shadow-bento: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 16px 36px -16px rgba(0, 0, 0, 0.6);
+  --shadow-float: 0 24px 60px -15px rgba(0, 0, 0, 0.75);
+  --accent-aura-1: rgba(99, 102, 241, 0.2);
+  --accent-aura-2: rgba(14, 165, 233, 0.15);
+}
+
+[data-mode="direct"] {
+  --accent-aura-1: rgba(16, 185, 129, 0.16);
+  --accent-aura-2: rgba(20, 184, 166, 0.12);
+}
+
+[data-mode="global"] {
+  --accent-aura-1: rgba(245, 158, 11, 0.17);
+  --accent-aura-2: rgba(244, 63, 94, 0.12);
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+.font-display {
+  font-family: "Space Grotesk", "Plus Jakarta Sans", sans-serif;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.emoji-font {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif;
+}
+
+.bento-card {
+  background: var(--bg-surface);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-bento);
+  border-radius: 1.25rem;
+}
+
+.bento-card-strong {
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-bento);
+  border-radius: 1.25rem;
+}
+
+.ambient-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(800px 420px at 14% -4%, var(--accent-aura-1), transparent 68%),
+    radial-gradient(640px 380px at 88% 6%, var(--accent-aura-2), transparent 64%);
+  transition: background 0.6s ease;
+}
+
+/* View Transitions ripple for theme switch */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+.animate-pulse-ring {
+  animation: pulse-ring 1.8s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+}

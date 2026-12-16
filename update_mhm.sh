@@ -7,33 +7,32 @@ source "${SCRIPT_DIR}/common.sh"
 validate_env
 
 # Check dependencies
-for cmd in curl jq gunzip; do
+for cmd in curl gunzip; do
     if ! command -v "$cmd" &> /dev/null; then
         echo "Error: $cmd is required but not installed." >&2
         exit 1
     fi
 done
 
-# GitHub repository details
-readonly USER_OR_ORG="MetaCubeX"
-readonly REPOSITORY="mihomo"
-readonly API_URL="https://api.github.com/repos/${USER_OR_ORG}/${REPOSITORY}/releases"
+readonly RELEASES_URL="https://github.com/MetaCubeX/mihomo/releases"
 
 # Get current version
 current_version=$("${MIHOMO_DIR}/mihomo" -v | grep "Mihomo" | awk '{print $3}')
 echo "Current version: ${current_version}"
 
-# Fetch releases once and cache
-releases_json=$(curl -s "${API_URL}")
-
-# Validate API response
-if [[ -z "${releases_json}" ]] || ! echo "${releases_json}" | jq -e 'type == "array"' > /dev/null 2>&1; then
-    echo "Error: Failed to fetch releases from GitHub API" >&2
+# GitHub's public latest-release URL redirects to the stable release tag.
+if ! release_url=$(curl --fail --silent --show-error --no-location \
+    --connect-timeout 10 --max-time 30 --output /dev/null \
+    --write-out '%{redirect_url}' "${RELEASES_URL}/latest"); then
+    echo "Error: Failed to check ${RELEASES_URL}/latest" >&2
     exit 1
 fi
 
-# Get latest stable release
-latest_release=$(echo "${releases_json}" | jq -r '[.[] | select(.prerelease == false)] | first | .tag_name')
+latest_release=${release_url#"${RELEASES_URL}/tag/"}
+if [[ "${release_url}" != "${RELEASES_URL}/tag/"* || ! "${latest_release}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Error: ${RELEASES_URL}/latest did not redirect to a stable Mihomo release tag." >&2
+    exit 1
+fi
 echo "Latest release: ${latest_release}"
 
 if [[ "${current_version}" == "${latest_release}" ]]; then
@@ -48,15 +47,8 @@ if [[ "${user_response}" != "y" ]]; then
     exit 0
 fi
 
-# Find download URL
 file_name="mihomo-linux-amd64-${latest_release}.gz"
-file_url=$(echo "${releases_json}" | jq -r --arg FILE "${file_name}" \
-    '.[] | select(.prerelease == false) | .assets[] | select(.name == $FILE) | .browser_download_url' | head -1)
-
-if [[ -z "${file_url}" ]]; then
-    echo "Error: ${file_name} not found in release assets." >&2
-    exit 1
-fi
+file_url="${RELEASES_URL}/download/${latest_release}/${file_name}"
 echo "Download URL: ${file_url}"
 
 # Download and extract
@@ -65,7 +57,8 @@ trap 'rm -rf "${tmp_dir}"' EXIT
 
 output_path="${tmp_dir}/${file_name}"
 echo "Downloading ${file_name}..."
-curl -L --progress-bar "${file_url}" -o "${output_path}"
+curl --fail --location --show-error --progress-bar --connect-timeout 10 \
+    --output "${output_path}" "${file_url}"
 echo "Downloaded ${file_name}"
 
 gunzip "${output_path}"
