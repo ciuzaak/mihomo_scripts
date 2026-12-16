@@ -37,6 +37,7 @@ export const ConnectionsView: React.FC = () => {
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const sampledAt = useRef<number | null>(null);
   const prevMapRef = useRef<Map<string, ConnectionItem>>(new Map());
   const parentRef = useRef<HTMLDivElement | null>(null);
 
@@ -44,6 +45,9 @@ export const ConnectionsView: React.FC = () => {
   useEffect(() => {
     return connectWs<ConnectionsPayload>('/mihomo/connections', (data) => {
       if (pausedRef.current || !data || !('connections' in data)) return;
+      const now = performance.now();
+      const elapsed = sampledAt.current === null ? 0 : (now - sampledAt.current) / 1000;
+      sampledAt.current = now;
       const list = data.connections || [];
       const prevMap = prevMapRef.current;
       const nextMap = new Map<string, ConnectionItem>();
@@ -52,8 +56,8 @@ export const ConnectionsView: React.FC = () => {
         const prev = prevMap.get(c.id);
         const item: ConnectionItem = {
           ...c,
-          downloadSpeed: prev ? Math.max(0, c.download - prev.download) : 0,
-          uploadSpeed: prev ? Math.max(0, c.upload - prev.upload) : 0,
+          downloadSpeed: prev && elapsed > 0 ? Math.max(0, c.download - prev.download) / elapsed : 0,
+          uploadSpeed: prev && elapsed > 0 ? Math.max(0, c.upload - prev.upload) / elapsed : 0,
         };
         nextMap.set(c.id, item);
         return item;
@@ -71,7 +75,10 @@ export const ConnectionsView: React.FC = () => {
 
       prevMapRef.current = nextMap;
       setActiveConns(enriched);
-    }, setOffline);
+    }, (disconnected) => {
+      if (disconnected) sampledAt.current = null;
+      setOffline(disconnected);
+    });
   }, []);
 
   const filtered = useMemo(() => {
@@ -199,7 +206,10 @@ export const ConnectionsView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setPaused((p) => !p)}
+              onClick={() => {
+                sampledAt.current = null;
+                setPaused((p) => !p);
+              }}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
                 paused
                   ? 'bg-amber-500/14 border-amber-500/30 text-amber-600 dark:text-amber-300'

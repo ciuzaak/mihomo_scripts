@@ -27,21 +27,61 @@ Mihomo Studio 管理脚本
 EOF
 }
 
+# Verify the actual Node entry point in addition to the PID. A numeric-only
+# record from an older Studio is accepted only for that exact entry point.
+studio_identity() {
+    local pid="$1" exe stat boot
+    local -a argv fields
+    [[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/$pid/cmdline" ]] || return 1
+    exe=$(readlink "/proc/$pid/exe") || return 1
+    [[ "${exe##*/}" == node || "${exe##*/}" == nodejs ]] || return 1
+    mapfile -d '' -t argv < "/proc/$pid/cmdline" || return 1
+    [[ "${argv[1]:-}" == "$SCRIPT_DIR/server/dist/index.js" ]] || return 1
+    IFS= read -r stat < "/proc/$pid/stat" || return 1
+    read -r -a fields <<< "${stat##*) }"
+    IFS= read -r boot < /proc/sys/kernel/random/boot_id || return 1
+    [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
+    printf '%s:%s\n' "$boot" "${fields[19]}"
+}
+
 is_running() {
-    if [[ -f "${PID_FILE}" ]]; then
-        local pid
-        pid=$(cat "${PID_FILE}")
-        if kill -0 "${pid}" 2>/dev/null; then
-            return 0
-        fi
+    local recorded actual
+    [[ -f "$PID_FILE" ]] || return 1
+    read -r studio_pid recorded < "$PID_FILE" || return 1
+    actual=$(studio_identity "$studio_pid") || return 1
+    [[ -z "$recorded" || "$recorded" == "$actual" ]] || return 1
+    studio_stamp="$actual"
+}
+
+stop_server() {
+    if ! is_running; then
+        rm -f -- "$PID_FILE"
+        echo "Mihomo Studio 当前未运行"
+        return
     fi
+    if [[ "$(studio_identity "$studio_pid")" == "$studio_stamp" ]]; then
+        kill -TERM -- "$studio_pid"
+    fi
+    for ((i=0; i<50; i++)); do
+        if [[ "$(studio_identity "$studio_pid")" != "$studio_stamp" ]]; then
+            rm -f -- "$PID_FILE"
+            echo "已停止 Mihomo Studio (PID: $studio_pid)"
+            return
+        fi
+        sleep 0.1
+    done
+    echo "Studio 尚未退出，已保留 PID 记录" >&2
     return 1
 }
 
 start_server() {
     local mode="$1"
+    if [[ ! -r /proc/sys/kernel/random/boot_id ]]; then
+        echo "后台管理需要 Linux /proc，可使用 npm start 在前台运行面板" >&2
+        return 1
+    fi
     if is_running; then
-        echo "Mihomo Studio 已在运行中 (PID: $(cat "${PID_FILE}"))"
+        echo "Mihomo Studio 已在运行中 (PID: $studio_pid)"
         exit 0
     fi
 
@@ -58,10 +98,10 @@ start_server() {
             nohup node "${SCRIPT_DIR}/server/dist/index.js" > "${LOG_FILE}" 2>&1 &
     fi
 
-    local pid=$!
-    echo "${pid}" > "${PID_FILE}"
+    local pid=$! stamp
     sleep 1
-    if kill -0 "${pid}" 2>/dev/null; then
+    if stamp=$(studio_identity "$pid"); then
+        printf '%s %s\n' "$pid" "$stamp" > "$PID_FILE"
         echo "Mihomo Studio 已在 ${mode} 模式下启动 (PID: ${pid}, 端口: ${PORT:-9099})"
         echo "日志文件: ${LOG_FILE}"
     else
@@ -79,20 +119,11 @@ case "${1:-}" in
         start_server production
         ;;
     stop)
-        if is_running; then
-            pid=$(cat "${PID_FILE}")
-            kill "${pid}" 2>/dev/null || true
-            sleep 0.5
-            rm -f "${PID_FILE}"
-            echo "已停止 Mihomo Studio (PID: ${pid})"
-        else
-            rm -f "${PID_FILE}"
-            echo "Mihomo Studio 当前未运行"
-        fi
+        stop_server
         ;;
     status)
         if is_running; then
-            echo "Mihomo Studio 运行中 (PID: $(cat "${PID_FILE}"), 端口: ${PORT:-9099})"
+            echo "Mihomo Studio 运行中 (PID: $studio_pid, 端口: ${PORT:-9099})"
         else
             echo "Mihomo Studio 未运行"
         fi

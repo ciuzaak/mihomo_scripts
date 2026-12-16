@@ -16,19 +16,26 @@ import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { DnsQueryResponse, RuleItem, RuleProvider } from '../types/mihomo';
 
-function simulateRuleMatch(domain: string, rules: RuleItem[]): RuleItem | null {
+function simulateRuleMatch(domain: string, rules: RuleItem[]) {
   const clean = domain.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
-  if (!clean) return null;
-
-  for (const r of rules) {
-    const type = r.type.toUpperCase();
-    const payload = (r.payload || '').toLowerCase();
-    if (type === 'DOMAIN' && clean === payload) return r;
-    if (type === 'DOMAIN-SUFFIX' && (clean === payload || clean.endsWith(`.${payload}`))) return r;
-    if (type === 'DOMAIN-KEYWORD' && payload && clean.includes(payload)) return r;
-    if (type === 'MATCH') return r;
+  let unresolved: string | null = null;
+  if (clean) {
+    for (const rule of rules) {
+      // The API can use DomainSuffix while YAML uses DOMAIN-SUFFIX.
+      const type = rule.type.toUpperCase().replaceAll('-', '');
+      const payload = (rule.payload || '').toLowerCase();
+      if (type === 'MATCH' ||
+          (type === 'DOMAIN' && clean === payload) ||
+          (type === 'DOMAINSUFFIX' && (clean === payload || clean.endsWith(`.${payload}`))) ||
+          (type === 'DOMAINKEYWORD' && payload && clean.includes(payload))) {
+        return { matchedRule: rule, unresolved };
+      }
+      if (!['DOMAIN', 'DOMAINSUFFIX', 'DOMAINKEYWORD'].includes(type)) {
+        unresolved ??= rule.type;
+      }
+    }
   }
-  return null;
+  return { matchedRule: null, unresolved };
 }
 
 const RULE_TYPE_COLORS: Record<string, string> = {
@@ -58,6 +65,7 @@ export const RulesView: React.FC = () => {
     dns: DnsQueryResponse | null;
     dnsError?: string;
     matchedRule: RuleItem | null;
+    unresolved: string | null;
     resolvedChain: string[];
   } | null>(null);
 
@@ -115,7 +123,7 @@ export const RulesView: React.FC = () => {
       dnsError = err instanceof Error ? err.message : String(err);
     }
 
-    const matchedRule = simulateRuleMatch(clean, rules);
+    const { matchedRule, unresolved } = simulateRuleMatch(clean, rules);
     const resolvedChain: string[] = [];
     if (matchedRule) {
       let cur = matchedRule.proxy;
@@ -127,7 +135,7 @@ export const RulesView: React.FC = () => {
       }
     }
 
-    setLabResult({ domain: clean, dns, dnsError, matchedRule, resolvedChain });
+    setLabResult({ domain: clean, dns, dnsError, matchedRule, unresolved, resolvedChain });
     setLabLoading(false);
   };
 
@@ -227,8 +235,13 @@ export const RulesView: React.FC = () => {
 
             <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-1.5">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-cyan-500">
-                {t('rules.step2')}
+                {t(labResult.unresolved ? 'rules.possibleRule' : 'rules.step2')}
               </div>
+              {labResult.unresolved && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  {t('rules.uncertain', { type: labResult.unresolved })}
+                </p>
+              )}
               {labResult.matchedRule ? (
                 <div>
                   <span className="inline-block px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 text-[11px] font-mono-num font-bold">
@@ -245,7 +258,7 @@ export const RulesView: React.FC = () => {
 
             <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-1.5">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-500">
-                {t('rules.step3')}
+                {t(labResult.unresolved ? 'rules.possibleExit' : 'rules.step3')}
               </div>
               {labResult.resolvedChain.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">

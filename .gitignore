@@ -1,26 +1,41 @@
-# Mihomo runtime files & binaries
-/mihomo
-/mihomo.bak
-/config.yaml
-/config.yaml.bak
-/config.yaml.*
-*.mmdb
-*.metadb
-*.dat
-/cache.db
-/runtime.log
-/rule_provider/
-/backups/
-.mihomo-studio/
-.mihomo-update-*/
-socat.sh
+# This repository may also be MIHOMO_DIR. Keep arbitrary provider paths,
+# credentials, local scripts, generated configs and kernel files private.
+/*
+!/.gitignore
+!/README.md
+!/package.json
+!/common.sh
+!/run_mhm.sh
+!/sub_mhm.sh
+!/update_mhm.sh
+!/studio.sh
+!/server/
+!/web/
 
-# Node / Build / Env
+# Only project manifests, source and tests belong in the two packages.
+/server/*
+/web/*
+!/server/package.json
+!/server/package-lock.json
+!/server/tsconfig.json
+!/server/src/
+!/server/test/
+!/web/package.json
+!/web/package-lock.json
+!/web/tsconfig.json
+!/web/vite.config.ts
+!/web/index.html
+!/web/src/
+
 node_modules/
 dist/
 .env
-.env.local
-.mihomo-studio.pid
-.mihomo-studio.log
+.env.*
 *.log
+*.db
+*.mmdb
+*.metadb
+*.dat
+*.yaml
+*.yml
 .DS_Store

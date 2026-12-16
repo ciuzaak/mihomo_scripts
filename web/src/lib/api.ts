@@ -219,6 +219,7 @@ export const opsApi = {
   getConfig: () =>
     request<{
       content: string;
+      digest: string;
       size: number;
       mtime: string | null;
       validation: { valid: boolean; error?: string; stats?: { proxies: number; proxyGroups: number; rules: number; mode?: string; port?: number } };
@@ -228,10 +229,10 @@ export const opsApi = {
       method: 'POST',
       body: JSON.stringify({ content }),
     }),
-  saveConfig: (content: string, reloadMode: 'none' | 'hot' | 'restart' = 'hot') =>
+  saveConfig: (content: string, baseDigest: string, reloadMode: 'none' | 'hot' | 'restart' = 'hot') =>
     request<{ saved: boolean; backupName: string | null; reloadMessage?: string }>('/api/ops/config', {
       method: 'PUT',
-      body: JSON.stringify({ content, reloadMode }),
+      body: JSON.stringify({ content, baseDigest, reloadMode }),
     }),
   backups: () => request<{ backups: ConfigBackup[] }>('/api/ops/config/backups'),
   backupDiff: (name: string) =>

@@ -156,7 +156,14 @@ export async function getProcessStatus(): Promise<ProcessInfo> {
   };
 }
 
+function requireProcessControl() {
+  if (process.platform !== 'linux') {
+    throw new Error('Mihomo 进程管理仅支持 Linux，已取消操作');
+  }
+}
+
 export async function stopMihomo(): Promise<{ stopped: number[]; message: string }> {
+  requireProcessControl();
   const pids = await findTargetMihomoPids();
   if (pids.length === 0) {
     return { stopped: [], message: 'Mihomo 进程当前未运行' };
@@ -234,6 +241,7 @@ async function controllerReady(expected: string): Promise<boolean> {
 // Check the *old* configuration before a transactional stop. An unreachable
 // controller must not turn a functioning proxy into a failed deployment.
 export async function preflightReplacement(): Promise<boolean> {
+  requireProcessControl();
   const running = (await findTargetMihomoPids()).length > 0;
   if (running && await usesController() && !await controllerReady(await getBinaryVersion())) {
     throw new Error('当前控制器不可达或版本不匹配，已取消切换并保留原进程');
@@ -266,6 +274,7 @@ export async function startMihomo(options?: {
   expectedVersion?: string;
   replacement?: Replacement;
 }): Promise<{ started: boolean; pid: number | null; message: string }> {
+  requireProcessControl();
   const existing = await findTargetMihomoPids();
   if (existing.length > 0) {
     return {
@@ -331,7 +340,11 @@ export async function restartMihomo(options?: {
 }): Promise<{ message: string; removedCache: string[]; pid: number | null }> {
   // Config transactions preflight the old file before swapping it. A manual
   // restart must make the same check before clearing caches or sending signals.
-  if (!options?.replacement) await preflightReplacement();
+  requireProcessControl();
+  if (!options?.replacement) {
+    await preflightReplacement();
+    await testKernelConfig(path.join(config.mihomoDir, 'mihomo'), path.join(config.mihomoDir, 'config.yaml'));
+  }
   let removedCache: string[] = [];
   if (options?.flushCache) {
     const res = await flushCacheFiles();

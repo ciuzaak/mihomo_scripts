@@ -171,8 +171,10 @@ export const ServerOpsView: React.FC = () => {
     };
   }, []);
 
+  const [saveOnly, setSaveOnly] = useState(false);
+  const reloadMode = saveOnly ? 'none' : 'hot';
   const [configText, setConfigText] = useState('');
-  const [configMeta, setConfigMeta] = useState<{ size: number; mtime: string | null } | null>(null);
+  const [configMeta, setConfigMeta] = useState<{ digest: string; size: number; mtime: string | null } | null>(null);
   const [editorDiff, setEditorDiff] = useState<{ patch: string; added: number; removed: number } | null>(null);
   const [backups, setBackups] = useState<ConfigBackup[]>([]);
 
@@ -198,7 +200,7 @@ export const ServerOpsView: React.FC = () => {
     try {
       const [cfg, bks] = await Promise.all([opsApi.getConfig(), opsApi.backups()]);
       setConfigText(cfg.content);
-      setConfigMeta({ size: cfg.size, mtime: cfg.mtime });
+      setConfigMeta({ digest: cfg.digest, size: cfg.size, mtime: cfg.mtime });
       setBackups(bks.backups);
       setEditorDiff(null);
     } catch {
@@ -377,6 +379,14 @@ export const ServerOpsView: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {(tab === 'editor' || tab === 'subscriptions') && (
+        <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+          <input type="checkbox" checked={saveOnly} disabled={busy !== null}
+            onChange={(e) => setSaveOnly(e.target.checked)} className="accent-indigo-500" />
+          {t('ops.saveOnlyHint')}
+        </label>
+      )}
 
       {/* TAB 1: Service Lifecycle & Runtime Config */}
       {tab === 'service' && (
@@ -683,14 +693,14 @@ export const ServerOpsView: React.FC = () => {
                         runOp(`apply-${s.id}`, async () => {
                           if (!subPreview?.valid || subPreview.subId !== s.id) throw new Error(t('ops.subPreview'));
                           setSubPreview(null);
-                          const res = await opsApi.applySubscription({ id: s.id, digest: subPreview.digest, reloadMode: 'hot' });
+                          const res = await opsApi.applySubscription({ id: s.id, digest: subPreview.digest, reloadMode });
                           await loadSubscriptions();
-                          return t('ops.subApplied', { bak: res.backupName || 'bak' });
+                          return saveOnly ? t('ops.savedOnly') : t('ops.subApplied', { bak: res.backupName || 'bak' });
                         })
                       }
                       className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                     >
-                      {t('ops.subApply')}
+                      {t(saveOnly ? 'ops.fetchOnly' : 'ops.subApply')}
                     </button>
                   </div>
                 </div>
@@ -916,18 +926,19 @@ export const ServerOpsView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  disabled={busy !== null}
+                  disabled={busy !== null || !configMeta}
                   onClick={() =>
                     runOp('save-cfg', async () => {
-                      const res = await opsApi.saveConfig(configText, 'hot');
+                      if (!configMeta) throw new Error(t('ops.refresh'));
+                      const res = await opsApi.saveConfig(configText, configMeta.digest, reloadMode);
                       await loadConfigAndBackups();
-                      return t('ops.savedReload', { bak: res.backupName || 'bak' });
+                      return saveOnly ? t('ops.savedOnly') : t('ops.savedReload', { bak: res.backupName || 'bak' });
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  <span>{t('ops.btnSaveReload')}</span>
+                  <span>{t(saveOnly ? 'ops.saveOnly' : 'ops.btnSaveReload')}</span>
                 </button>
               </div>
             </div>
@@ -996,14 +1007,14 @@ export const ServerOpsView: React.FC = () => {
                         type="button"
                         onClick={() =>
                           runOp(`restore-${bk.name}`, async () => {
-                            const res = await opsApi.restoreBackup(bk.name, 'hot');
+                            const res = await opsApi.restoreBackup(bk.name, reloadMode);
                             await loadConfigAndBackups();
-                            return t('ops.restored', { name: res.restored });
+                            return saveOnly ? t('ops.savedOnly') : t('ops.restored', { name: res.restored });
                           })
                         }
                         className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold cursor-pointer"
                       >
-                        {t('ops.restoreBtn')}
+                        {t(saveOnly ? 'ops.restoreOnly' : 'ops.restoreBtn')}
                       </button>
                     </div>
                   </div>

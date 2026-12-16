@@ -9,26 +9,33 @@ import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { WebSocketServer } from 'ws';
 
-test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 60000 }, async (t) => {
+test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 90000 }, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-browser-'));
   const upstream = http.createServer((req, res) => {
     if (req.url === '/subscription') return res.end('mode: global\n');
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ proxies: {}, mode: 'rule', version: 'test' }));
+    if (req.url === '/rules') return res.end(JSON.stringify({ rules: [
+      { type: 'DomainSuffix', payload: 'static.invalid', proxy: 'DIRECT' },
+      { type: 'RULE-SET', payload: 'external', proxy: 'DIRECT' },
+      { type: 'MATCH', payload: '', proxy: 'Proxy' },
+    ] }));
+    res.end(JSON.stringify({ proxies: { Proxy: { type: 'Selector', name: 'Proxy', now: 'test-node' } },
+      mode: 'direct', version: 'test' }));
   });
   const ws = new WebSocketServer({ server: upstream });
   let generation = 0;
   ws.on('connection', (client, req) => {
     client.endpoint = req.url.split('?')[0];
     if (client.endpoint === '/connections') {
-      client.send(JSON.stringify({
+      client.frame = (seq) => client.send(JSON.stringify({
         downloadTotal: 1, uploadTotal: 0,
         connections: [{
-          id: '1', chains: ['DIRECT'], download: 1, upload: 0, rule: 'MATCH',
+          id: '1', chains: ['DIRECT'], download: 1 + seq * 8192, upload: seq * 4096, rule: 'MATCH',
           start: new Date().toISOString(),
-          metadata: { host: `conn-${generation}.invalid`, network: 'tcp', sourceIP: '127.0.0.1', destinationPort: 80 },
+          metadata: { host: `conn-${seq}.invalid`, network: 'tcp', sourceIP: '127.0.0.1', destinationPort: 80 },
         }],
       }));
+      client.frame(generation);
     }
     if (client.endpoint === '/logs') client.send(JSON.stringify({ type: 'info', payload: 'log-' + generation }));
   });
@@ -86,11 +93,33 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Refresh all state').click();
   await page.locator('input[type=password]').fill('test-only');
   await button('Unlock Studio').click();
+  await page.locator('html[data-mode="direct"]').waitFor();
+  await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('DIRECT', { exact: true }).waitFor();
+  await nav('Rules');
+  await page.getByText('RULE-SET', { exact: true }).waitFor();
+  await button('Simulate').click();
+  await page.getByText(/Earlier rules such as RULE-SET/).waitFor();
+  await page.getByText(/Possible Exit Chain/).waitFor();
+  await page.getByPlaceholder(/e.g. github.com/).fill('www.static.invalid');
+  await button('Simulate').click();
+  await page.getByText(/Resolved Exit Chain/).waitFor();
+  assert.equal(await page.getByText(/Earlier rules/).count(), 0);
   await nav('Connections');
   await page.getByText('conn-0.invalid:80').waitFor();
   disconnect('/connections');
   await page.getByText(/Disconnected/).waitFor();
   await page.getByText('conn-1.invalid:80').waitFor();
+  const zeroRates = async () => {
+    await page.getByText('↓ 0 B/s', { exact: true }).first().waitFor();
+    await page.getByText('↑ 0 B/s', { exact: true }).first().waitFor();
+  };
+  await zeroRates();
+  await button('Freeze').click();
+  for (const client of ws.clients) client.frame?.(3);
+  await button('Resume').click();
+  for (const client of ws.clients) client.frame?.(5);
+  await page.getByText('conn-5.invalid:80').waitFor();
+  await zeroRates();
   await nav('Logs');
   await page.getByText('log-1', { exact: true }).waitFor();
   disconnect('/logs');
@@ -136,6 +165,45 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Restore subscription defaults').click();
   await flagState('LAN', false);
   assert.equal(await fs.readFile(path.join(dir, 'config.yaml'), 'utf8'), 'mode: global\n');
+  await button('YAML & Backups').click();
+  const editor = page.locator('.cm-content');
+  await editor.getByText('global', { exact: false }).first().waitFor();
+  const saveOnly = page.getByRole('checkbox', { name: /Save to disk/ });
+  await saveOnly.check();
+  await editor.click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText('mode: direct');
+  const configFile = path.join(dir, 'config.yaml');
+  await fs.writeFile(configFile, 'mode: rule\n');
+  const conflict = page.waitForResponse((res) => res.url().endsWith('/api/ops/config') && res.request().method() === 'PUT');
+  await button('Save Only').click();
+  assert.equal((await conflict).status(), 409);
+  assert.match(await editor.innerText(), /direct/);
+  assert.equal(await fs.readFile(configFile, 'utf8'), 'mode: rule\n');
+  await button('Refresh').click();
+  await editor.getByText('rule', { exact: false }).first().waitFor();
+  const logBefore = await fs.readFile(logPath, 'utf8');
+  const diskOnly = async (btn, endpoint) => {
+    const response = page.waitForResponse((r) => r.url().endsWith(endpoint) && ['PUT','POST'].includes(r.request().method()));
+    await btn.click();
+    const res = await response;
+    assert.equal(res.status(), 200);
+    assert.equal(res.request().postDataJSON().reloadMode, 'none');
+  };
+  await editor.click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText('mode: direct');
+  await diskOnly(button('Save Only'), '/api/ops/config');
+  assert.match(await fs.readFile(configFile, 'utf8'), /mode: direct/);
+  await diskOnly(button('Restore File Only').first(), '/restore');
+  assert.equal(await fs.readFile(configFile, 'utf8'), 'mode: rule\n');
+  await button('Subscriptions').click();
+  await button('Preview Diff').click();
+  await diskOnly(button('Fetch & Save'), '/api/ops/subscriptions/apply');
+  assert.equal(await fs.readFile(configFile, 'utf8'), 'mode: global\n');
+  // Wait for runOp's status refresh before simulating a new expired session.
+  await page.locator('button:enabled').filter({ hasText: /^Preview Diff$/ }).waitFor();
+  assert.equal(await fs.readFile(logPath, 'utf8'), logBefore);
   assert.equal(await page.evaluate(() => localStorage.getItem('mihomo-studio-token')), null);
   assert.ok(!urls.some((url) => /[?&]token=/.test(url)));
   await page.route('**/api/ops/status', (route) => route.fulfill({ status: 401, json: { authRequired: true } }));

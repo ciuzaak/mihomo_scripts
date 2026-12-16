@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import yaml from 'js-yaml';
@@ -65,8 +65,19 @@ export function validateYamlContent(content: string): ConfigValidation {
   }
 }
 
+export class ConfigConflictError extends Error {
+  constructor() {
+    super('磁盘上的配置已更改，草稿尚未保存。请先复制草稿，再刷新配置并合并修改。');
+  }
+}
+
+function digest(content: string) {
+  return createHash('sha256').update(content).digest('hex');
+}
+
 export async function readCurrentConfig(): Promise<{
   content: string;
+  digest: string;
   size: number;
   mtime: string | null;
   validation: ConfigValidation;
@@ -76,6 +87,7 @@ export async function readCurrentConfig(): Promise<{
     const [content, stat] = await Promise.all([fs.readFile(cfgPath, 'utf8'), fs.stat(cfgPath)]);
     return {
       content,
+      digest: digest(content),
       size: stat.size,
       mtime: stat.mtime.toISOString(),
       validation: validateYamlContent(content),
@@ -84,6 +96,7 @@ export async function readCurrentConfig(): Promise<{
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     return {
       content: '',
+      digest: digest(''),
       size: 0,
       mtime: null,
       validation: { valid: false, error: 'config.yaml 不存在' },
@@ -91,7 +104,7 @@ export async function readCurrentConfig(): Promise<{
   }
 }
 
-async function createConfigBackup(previous: string, label: string): Promise<string | null> {
+async function prepareBackup(previous: string, label: string) {
   try {
     await fs.copyFile(getConfigPath(), previous);
   } catch (e) {
@@ -103,17 +116,43 @@ async function createConfigBackup(previous: string, label: string): Promise<stri
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'backup';
   const filename = `config-${stamp}-${safeLabel}-${randomUUID()}.yaml`;
-  await fs.copyFile(previous, path.join(backupsDir, filename));
-  const legacy = path.join(path.dirname(previous), 'legacy');
-  await fs.copyFile(previous, legacy);
-  await fs.chmod(legacy, 0o600);
-  await fs.rename(legacy, path.join(config.mihomoDir, 'config.yaml.bak'));
+  const legacy = getConfigPath() + '.bak';
+  const staged = path.join(path.dirname(previous), 'legacy');
+  const saved = path.join(path.dirname(previous), 'old-legacy');
+  const existing = await fs.lstat(legacy).catch((err) => {
+    if (err.code !== 'ENOENT') throw err;
+  });
+  if (existing && !existing.isFile()) throw new Error('config.yaml.bak 不是普通文件');
+  await fs.copyFile(previous, staged);
+  await fs.chmod(staged, 0o600);
+  if (existing) await fs.copyFile(legacy, saved);
+  else await fs.rename(staged, legacy);
 
-  const files = (await fs.readdir(backupsDir))
-    .filter((f) => f.startsWith('config-') && f.endsWith('.yaml') && f !== filename)
+  // Preserve an existing CLI backup until the new config is known to work.
+  // A failed restore must never prune the very snapshot being restored.
+  const archive = path.join(backupsDir, filename);
+  await fs.copyFile(previous, archive);
+  let replaced = false;
+  return {
+    filename,
+    async publish() {
+      if (!existing) return;
+      await fs.rename(staged, legacy);
+      replaced = true;
+    },
+    async undo() {
+      if (replaced) await fs.rename(saved, legacy);
+      await fs.rm(archive, { force: true }).catch(() => {});
+    },
+  };
+}
+
+async function pruneBackups(latest: string) {
+  const dir = getBackupsDir();
+  const files = (await fs.readdir(dir))
+    .filter((f) => f.startsWith('config-') && f.endsWith('.yaml') && f !== latest)
     .sort().reverse();
-  for (const stale of files.slice(19)) await fs.rm(path.join(backupsDir, stale));
-  return filename;
+  for (const stale of files.slice(19)) await fs.rm(path.join(dir, stale));
 }
 
 export async function computeConfigDiff(
@@ -187,6 +226,7 @@ export async function saveConfigContent(
   const candidate = path.join(dir, 'candidate.yaml');
   const previous = path.join(dir, 'previous.yaml');
   const stagedFlags = path.join(dir, 'flags.json');
+  let keepRecovery = false;
   try {
     if (options?.prefs) {
       await fs.mkdir(getStudioDataDir(), { recursive: true, mode: 0o700 });
@@ -197,22 +237,34 @@ export async function saveConfigContent(
     const wasRunning = mode === 'restart' && await preflightReplacement();
     const live = options?.live ? await prepareLiveChange(options.live) : null;
     if (options?.expected !== undefined && (await readCurrentConfig()).content !== options.expected) {
-      throw new Error('保存前配置已变化，请刷新后重试');
+      throw new ConfigConflictError();
     }
-    const backupName = await createConfigBackup(previous, options?.backupLabel || 'edit');
-    await fs.rename(candidate, cfgPath);
+    const backup = await prepareBackup(previous, options?.backupLabel || 'edit');
+    const backupName = backup?.filename ?? null;
+    try {
+      await fs.rename(candidate, cfgPath);
+    } catch (err) {
+      await backup?.undo();
+      throw err;
+    }
     try {
       let reloadMessage: string | undefined;
       if (live) await live.apply();
       if (mode === 'hot') reloadMessage = (await hotReloadConfig()).message;
       if (mode === 'restart') reloadMessage = (await restartMihomo({ replacement: 'apply' })).message;
+      await backup?.publish();
       // Keep the old preferences until both the config and the kernel are ready.
       if (options?.prefs) await fs.rename(stagedFlags, preferencesPath());
+      // Retention is best effort after commit. A cleanup error must not roll back a working config.
+      if (backupName) await pruneBackups(backupName).catch(() => {});
       return { saved: true, backupName, validation, reloadMessage };
     } catch (err) {
       try {
+        keepRecovery = true;
         if (backupName) await fs.rename(previous, cfgPath);
         else await fs.unlink(cfgPath);
+        await backup?.undo();
+        keepRecovery = false;
         if (live) await live.rollback();
         if (mode === 'restart') {
           if (wasRunning) await restartMihomo({ replacement: 'recover' });
@@ -221,12 +273,13 @@ export async function saveConfigContent(
           await hotReloadConfig();
         }
       } catch (restoreErr) {
-        throw new Error(`配置应用失败 (${err})，恢复未完成，请检查配置和服务状态: ${restoreErr}`);
+        const hint = keepRecovery ? `，暂存目录 ${dir}` : '';
+        throw new Error(`配置应用失败 (${err})，恢复未完成，请检查配置和服务状态: ${restoreErr}${hint}`);
       }
       throw new Error(`配置应用失败，已恢复原配置: ${err}`);
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    if (!keepRecovery) await fs.rm(dir, { recursive: true, force: true });
   }
 }
 

@@ -111,6 +111,15 @@ test('manual restart preflights both flush modes before stopping or deleting cac
     assert.equal(await fs.readFile(cache, 'utf8'), 'original cache');
   }
   reachable = true;
+  await fs.writeFile(file, 'mode: reject-config\n');
+  for (const flushCache of [false, true]) {
+    const res = await app.inject({ method: 'POST', url: '/api/ops/restart', payload: { flushCache } });
+    assert.ok(res.statusCode >= 400);
+    assert.match(res.json().message, /校验/);
+    assert.deepEqual(await findTargetMihomoPids(), [pid]);
+    assert.equal(await fs.readFile(cache, 'utf8'), 'original cache');
+  }
+  await fs.writeFile(file, 'external-controller: 127.0.0.1:1\n');
   const success = await app.inject({ method: 'POST', url: '/api/ops/restart', payload: { flushCache: true } });
   assert.equal(success.statusCode, 200);
   assert.deepEqual(success.json().removedCache, ['ASN.mmdb']);

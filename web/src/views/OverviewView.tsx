@@ -183,6 +183,9 @@ export const OverviewView: React.FC = () => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const { activeGroup, activeGroupIcon, activeNode, activeNodeIcon } = useMemo(() => {
+    if (proxyMode === 'direct') {
+      return { activeGroup: 'DIRECT', activeGroupIcon: null, activeNode: 'DIRECT', activeNodeIcon: null };
+    }
     const selectors = Object.values(proxies).filter(
       (p) => p.type === 'Selector' && !p.hidden && p.name !== 'GLOBAL',
     );

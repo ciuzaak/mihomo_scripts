@@ -13,6 +13,7 @@ import {
   saveConfigContent,
   validateYamlContent,
   updateRuntimeFlags,
+  ConfigConflictError,
 } from '../ops/configFile.js';
 import {
   flushCacheFiles,
@@ -156,7 +157,8 @@ export function registerOpsRoutes(app: FastifyInstance): void {
   }));
 
   // Config YAML editor, validation, diff & backups
-  app.get('/api/ops/config', async () => {
+  app.get('/api/ops/config', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     return readCurrentConfig();
   });
 
@@ -173,17 +175,25 @@ export function registerOpsRoutes(app: FastifyInstance): void {
   app.put('/api/ops/config', exclusive(async (req, reply) => {
     const body = (req.body || {}) as {
       content?: string;
+      baseDigest?: string;
       reloadMode?: 'none' | 'hot' | 'restart';
     };
     if (typeof body.content !== 'string') {
       return reply.code(400).send({ error: '缺少 content 字段' });
     }
+    if (typeof body.baseDigest !== 'string') {
+      return reply.code(428).send({ error: '缺少配置版本，请先读取最新配置' });
+    }
     try {
+      const current = await readCurrentConfig();
+      if (body.baseDigest !== current.digest) throw new ConfigConflictError();
       return await saveConfigContent(body.content, {
+        expected: current.content,
         reloadMode: body.reloadMode || 'hot',
         backupLabel: 'editor',
       });
     } catch (err) {
+      if (err instanceof ConfigConflictError) return reply.code(409).send({ error: err.message });
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
   }));

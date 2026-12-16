@@ -17,7 +17,7 @@ const { registerOpsRoutes } = await import('../src/routes/opsRoutes.js');
 const { registerMihomoProxy } = await import('../src/proxy.js');
 const { ensureSandboxInitialized, mockVersion } = await import('../src/ops/sandbox.js');
 const { readRuntimeLogTail, stopMihomo } = await import('../src/ops/process.js');
-const { saveConfigContent } = await import('../src/ops/configFile.js');
+const { saveConfigContent, restoreConfigBackup } = await import('../src/ops/configFile.js');
 const subs = await import('../src/ops/subscription.js');
 const linux = process.platform === 'linux';
 
@@ -88,8 +88,9 @@ test('stale browser instance cannot mutate a new server at the same address', as
   const app = await gateway(t);
   const { instanceId } = (await app.inject('/api/auth/status')).json();
   assert.ok(instanceId);
+  const { digest: baseDigest } = (await app.inject('/api/ops/config')).json();
   const save = (id: string) => app.inject({
-    method: 'PUT', url: '/api/ops/config', payload: { content: 'mode: direct' },
+    method: 'PUT', url: '/api/ops/config', payload: { content: 'mode: direct', baseDigest },
     headers: { origin: 'http://localhost:5173', host: 'localhost:5173', 'x-studio-instance': id },
   });
   const stale = await save('previous-server');
@@ -152,6 +153,50 @@ test('backup failure aborts the save, failed reload restores the original file',
   assert.equal(await fs.readFile(file, 'utf8'), original);
   assert.equal(await fs.readFile(legacy, 'utf8'), original);
   assert.ok(!(await fs.readdir(dir)).some((f) => f.includes('.tmp-')));
+});
+
+test('failed restore preserves the only CLI backup and even the oldest retained snapshot', async (t) => {
+  const dir = await setup(t);
+  await ensureSandboxInitialized();
+  const file = path.join(dir, 'config.yaml');
+  const original = await fs.readFile(file, 'utf8');
+  const backup = 'mode: direct\n';
+  await fs.writeFile(file + '.bak', backup);
+  const log = path.join(dir, 'runtime.log');
+  await fs.unlink(log);
+  await fs.mkdir(log);
+  await assert.rejects(restoreConfigBackup('config.yaml.bak'), /应用失败/);
+  assert.equal(await fs.readFile(file + '.bak', 'utf8'), backup);
+  const snapshots = path.join(getStudioDataDir(), 'backups');
+  for (let n = 0; n < 20; n++) await fs.writeFile(path.join(snapshots, 'config-0' + n + '.yaml'), backup);
+  await assert.rejects(restoreConfigBackup('config-00.yaml'), /应用失败/);
+  assert.equal(await fs.readFile(file, 'utf8'), original);
+  assert.equal(await fs.readFile(path.join(snapshots, 'config-00.yaml'), 'utf8'), backup);
+  assert.equal((await fs.readdir(snapshots)).length, 20);
+  await restoreConfigBackup('config.yaml.bak', 'none');
+  assert.equal(await fs.readFile(file, 'utf8'), backup);
+  assert.equal(await fs.readFile(file + '.bak', 'utf8'), original);
+  assert.equal((await fs.readdir(snapshots)).length, 20);
+});
+
+test('editor requires a fresh digest and cannot overwrite a subscription from another tab', async (t) => {
+  const dir = await setup(t);
+  await ensureSandboxInitialized();
+  const app = await gateway(t);
+  const url = '/api/ops/config';
+  const put = (baseDigest?: string) => app.inject({ method: 'PUT', url,
+    payload: { baseDigest, content: 'mode: direct', reloadMode: 'none' } });
+  const before = (await app.inject(url)).json();
+  assert.equal((await put()).statusCode, 428);
+  t.mock.method(globalThis, 'fetch', async () => new Response('mode: global'));
+  const target = { url: 'https://example.invalid/profile' };
+  const { digest } = await subs.previewSubscriptionUpdate(target);
+  await subs.applySubscriptionUpdate({ ...target, digest }, 'none');
+  assert.equal((await put(before.digest)).statusCode, 409);
+  assert.equal(await fs.readFile(path.join(dir, 'config.yaml'), 'utf8'), 'mode: global');
+  const latest = (await app.inject(url)).json();
+  assert.equal((await put(latest.digest)).statusCode, 200);
+  assert.equal((await put(latest.digest)).statusCode, 409);
 });
 
 test('env subscription rotation and clearing migrate duplicate credentials without dropping manual entries', async (t) => {
