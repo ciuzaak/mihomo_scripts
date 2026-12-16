@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ProxyAvatar } from '../components/ProxyAvatar';
+import { primarySelector, tracePolicy } from '../lib/policy';
 import { TrafficTopology } from '../components/TrafficTopology';
 import { mihomoApi } from '../lib/api';
 import { formatBytes, formatDuration, formatSpeed, stripLeadingEmoji } from '../lib/format';
@@ -191,22 +192,18 @@ export const OverviewView: React.FC = () => {
     if (proxyMode === 'direct') {
       return { activeGroup: 'DIRECT', activeGroupIcon: null, activeNode: 'DIRECT', activeNodeIcon: null };
     }
-    const selectors = Object.values(proxies).filter(
-      (p) => p.type === 'Selector' && !p.hidden && p.name !== 'GLOBAL',
-    );
-    const group =
-      proxyMode === 'global'
-        ? proxies['GLOBAL']
-        : selectors.find((p) => p.name === 'Proxy') || selectors[0];
+    const global = proxyMode === 'global';
+    const group = global ? proxies['GLOBAL'] : primarySelector(proxies);
     if (!group?.now) return unknown;
 
+    // Rule mode describes the group's selection. Global mode promises an
+    // actual terminal, so the full path must resolve before we show it.
     let cur = group.now;
-    const visited = new Set<string>([group.name]);
-    while (proxies[cur]?.now && !visited.has(cur)) {
-      visited.add(cur);
-      cur = proxies[cur].now!;
+    if (global) {
+      const { resolvedChain, exitKnown } = tracePolicy('GLOBAL', proxies);
+      if (!exitKnown) return unknown;
+      cur = resolvedChain[resolvedChain.length - 1];
     }
-    if (visited.has(cur) || (proxies[cur]?.all && !proxies[cur].now)) return unknown;
     return {
       activeGroup: group.name,
       activeGroupIcon: group.icon || null,

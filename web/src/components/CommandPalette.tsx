@@ -21,6 +21,7 @@ import { useI18n } from '../lib/i18n';
 import { setThemeWithRipple } from '../lib/theme';
 import { reloadAndRefresh, selectAndVerifyProxy, switchProxyMode, useAppStore } from '../store/useAppStore';
 import type { NavView } from '../types/mihomo';
+import { primarySelector } from '../lib/policy';
 import { ProxyAvatar } from './ProxyAvatar';
 
 interface ActionItem {
@@ -192,10 +193,7 @@ export const CommandPalette: React.FC = () => {
       },
     ];
 
-    const selectors = Object.values(proxies).filter(
-      (p) => p.type === 'Selector' && Array.isArray(p.all) && p.name !== 'GLOBAL',
-    );
-    const primaryGroup = proxies['Proxy'] || selectors[0];
+    const primaryGroup = primarySelector(proxies);
     if (primaryGroup?.all) {
       for (const nodeName of primaryGroup.all.slice(0, 60)) {
         const node = proxies[nodeName];

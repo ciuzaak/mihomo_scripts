@@ -9,14 +9,19 @@ import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { WebSocketServer } from 'ws';
 
-test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 240000 }, async (t) => {
+test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 300000 }, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-browser-'));
   let mode = 'direct';
   let exit = 'test-node';
   let fallback = 'Proxy';
   let directOnly = true;
+  let proxySnapshot;
   let currentProvider = 'provider-before';
   const upstream = http.createServer((req, res) => {
+    if (req.url === '/proxies' && proxySnapshot) {
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ proxies: proxySnapshot }));
+    }
     if (req.url === '/subscription') return res.end('mode: global\n');
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/providers/proxies') return res.end(JSON.stringify({
@@ -246,6 +251,43 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Rule').click();
   await page.locator('html[data-mode="rule"]').waitFor();
   await page.unroute('**/mihomo/configs', patchMode);
+  // A GLOBAL selection must resolve to a terminal. Merely naming a node
+  // absent from the snapshot does not establish the current exit.
+  const refresh = async () => {
+    await page.getByTitle('Refresh all state').click();
+    await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
+  };
+  mode = 'global';
+  proxySnapshot = { GLOBAL: { name: 'GLOBAL', type: 'Selector', now: 'Missing', all: ['Missing'] } };
+  await refresh();
+  const activeExit = page.getByText('Active Exit:', { exact: true }).locator('..');
+  await activeExit.getByText('Exit unknown').waitFor();
+  assert.equal(await activeExit.getByText('Missing').count(), 0);
+  proxySnapshot.Missing = { name: 'Missing', type: 'Shadowsocks' };
+  await refresh();
+  await activeExit.getByText('Missing').waitFor();
+  mode = 'rule';
+  // Only actual selectors should receive palette writes, even if Proxy is
+  // a leaf or an automatic group.
+  for (const type of ['Shadowsocks', 'LoadBalance']) {
+    const target = 'alternate-' + type;
+    proxySnapshot = {
+      Proxy: { type, name: 'Proxy', ...(type === 'LoadBalance' ? { all: ['wrong'] } : {}) },
+      Select: { type: 'Selector', name: 'Select', all: ['first', target], now: 'first' },
+    };
+    await refresh();
+    await groupSelection.getByText('Select →', { exact: true }).waitFor();
+    await page.route('**/mihomo/proxies/Select', (route) => {
+      assert.equal(route.request().method(), 'PUT');
+      proxySnapshot.Select.now = route.request().postDataJSON().name;
+      return route.fulfill({ status: 204 });
+    }, { times: 1 });
+    await command(target);
+    await groupSelection.getByText(target, { exact: true }).waitFor();
+  }
+  proxySnapshot = undefined;
+  await refresh();
+  await groupSelection.getByText('Proxy →', { exact: true }).waitFor();
   // A 200 response carrying arbitrary JSON must not confirm a PATCH.
   let releaseStatus;
   const pauseStatus = new Promise((resolve) => { releaseStatus = resolve; });
