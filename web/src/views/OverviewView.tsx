@@ -15,10 +15,10 @@ import {
 } from 'lucide-react';
 import { ProxyAvatar } from '../components/ProxyAvatar';
 import { TrafficTopology } from '../components/TrafficTopology';
-import { mihomoApi, opsApi } from '../lib/api';
+import { mihomoApi } from '../lib/api';
 import { formatBytes, formatDuration, formatSpeed, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { refreshDashboard, useAppStore } from '../store/useAppStore';
+import { reloadAndRefresh, useAppStore } from '../store/useAppStore';
 
 const SmoothTrafficChart: React.FC = () => {
   const { trafficHistory } = useAppStore();
@@ -222,7 +222,7 @@ export const OverviewView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: 'warning',
-        title: t('overview.actionFailed'),
+        title: t(key === 'reload' ? 'ops.reloadUnconfirmed' : 'overview.actionFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -390,13 +390,7 @@ export const OverviewView: React.FC = () => {
             <button
               type="button"
               disabled={busyAction !== null}
-              onClick={() =>
-                runQuickAction('reload', async () => {
-                  const res = await opsApi.reload();
-                  await refreshDashboard();
-                  return res.message;
-                })
-              }
+              onClick={() => runQuickAction('reload', reloadAndRefresh)}
               className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-indigo-500/12 text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'reload' ? 'animate-spin' : ''}`} />

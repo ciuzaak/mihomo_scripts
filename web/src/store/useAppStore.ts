@@ -233,7 +233,8 @@ export function switchProxyMode(mode: ProxyMode) {
   const write = modeQueue.then(async () => {
     const current = useAppStore.getState();
     if (!authStatus || current.authStatus !== authStatus) throw new Error('会话已变更');
-    if (!current.modeStale && current.proxyMode === mode) return;
+    // Another client may have changed the kernel since our last read.
+    // Explicit selections always require a new acknowledgement.
     try {
       await mihomoApi.patchConfigs({ mode });
     } catch (error) {
@@ -302,6 +303,15 @@ export function selectAndVerifyProxy(group: string, name: string) {
   });
   selectionQueue = write.then(() => {}, () => {});
   return write;
+}
+
+export async function reloadAndRefresh() {
+  try {
+    return (await opsApi.reload()).message;
+  } finally {
+    // The core can apply config.yaml before its response is lost.
+    await refreshDashboard();
+  }
 }
 
 export async function refreshDashboard() {

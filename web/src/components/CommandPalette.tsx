@@ -16,11 +16,10 @@ import {
   Sun,
   Zap,
 } from 'lucide-react';
-import { opsApi } from '../lib/api';
 import { getLatestDelay, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { setThemeWithRipple } from '../lib/theme';
-import { refreshDashboard, selectAndVerifyProxy, switchProxyMode, useAppStore } from '../store/useAppStore';
+import { reloadAndRefresh, selectAndVerifyProxy, switchProxyMode, useAppStore } from '../store/useAppStore';
 import type { NavView } from '../types/mihomo';
 import { ProxyAvatar } from './ProxyAvatar';
 
@@ -139,11 +138,10 @@ export const CommandPalette: React.FC = () => {
         run: async () => {
           setCommandPaletteOpen(false);
           try {
-            const res = await opsApi.reload();
-            await refreshDashboard();
-            pushToast({ kind: 'success', title: res.message });
+            const message = await reloadAndRefresh();
+            pushToast({ kind: 'success', title: message });
           } catch (err) {
-            pushToast({ kind: 'error', title: t('ops.opFailed'), detail: err instanceof Error ? err.message : String(err) });
+            pushToast({ kind: 'error', title: t('ops.reloadUnconfirmed'), detail: err instanceof Error ? err.message : String(err) });
           }
         },
       },

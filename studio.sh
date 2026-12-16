@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PID_FILE="${SCRIPT_DIR}/.mihomo-studio.pid"
 LOG_FILE="${SCRIPT_DIR}/.mihomo-studio.log"
 
@@ -36,7 +36,10 @@ studio_identity() {
     exe=$(readlink "/proc/$pid/exe") || return 1
     [[ "${exe##*/}" == node || "${exe##*/}" == nodejs ]] || return 1
     mapfile -d '' -t argv < "/proc/$pid/cmdline" || return 1
-    [[ "${argv[1]:-}" == "$SCRIPT_DIR/server/dist/index.js" ]] || return 1
+    # Older launches may have used a symlink to this installation directory.
+    local entry="${argv[1]:-}" suffix=/server/dist/index.js
+    [[ "$entry" == "$SCRIPT_DIR$suffix" ||
+       ( "$entry" == /*"$suffix" && "${entry%"$suffix"}" -ef "$SCRIPT_DIR" ) ]] || return 1
     IFS= read -r stat < "/proc/$pid/stat" || return 1
     read -r -a fields <<< "${stat##*) }"
     IFS= read -r boot < /proc/sys/kernel/random/boot_id || return 1

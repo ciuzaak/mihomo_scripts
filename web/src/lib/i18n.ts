@@ -282,6 +282,7 @@ const zh = {
   'ops.flagUnifiedDelay': '统一延迟测速 (unified-delay)',
   'ops.flagTcpConcurrent': 'TCP 并发连接 (tcp-concurrent)',
   'ops.opFailed': '操作失败',
+  'ops.reloadUnconfirmed': '未能确认热重载结果',
 
   // Subscriptions
   'ops.subNamePh': '订阅名称（如：主力机场）',
@@ -638,6 +639,7 @@ const en: Record<MessageKey, string> = {
   'ops.flagUnifiedDelay': 'Unified Delay Testing (unified-delay)',
   'ops.flagTcpConcurrent': 'TCP Concurrent Connections (tcp-concurrent)',
   'ops.opFailed': 'Operation failed',
+  'ops.reloadUnconfirmed': 'Hot reload could not be confirmed',
 
   // Subscriptions
   'ops.subNamePh': 'Subscription name (e.g. Primary)',

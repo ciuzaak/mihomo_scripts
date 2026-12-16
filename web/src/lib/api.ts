@@ -243,7 +243,11 @@ export const opsApi = {
       method: 'POST',
       body: JSON.stringify({ flushCache }),
     }),
-  reload: () => request<{ ok: boolean; message: string }>('/api/ops/reload', { method: 'POST' }),
+  reload: async () => {
+    const result = await request<{ ok: boolean; message: string }>('/api/ops/reload', { method: 'POST' });
+    if (result?.ok !== true || typeof result.message !== 'string') throw new ApiError('未收到热重载确认', 502);
+    return result;
+  },
   flushCache: () => request<{ removed: string[] }>('/api/ops/flush-cache', { method: 'POST' }),
   getConfig: () =>
     request<{

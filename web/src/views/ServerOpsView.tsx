@@ -260,7 +260,7 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
     } catch (err) {
       pushToast({
         kind: 'error',
-        title: t('ops.opFailed'),
+        title: t(key === 'reload' ? 'ops.reloadUnconfirmed' : 'ops.opFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {

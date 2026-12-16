@@ -117,6 +117,14 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Hot Reload').click();
   await page.locator('html[data-mode="rule"]').waitFor();
   await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('new-exit', { exact: true }).waitFor();
+  // The kernel can reload without disconnecting WS, even if the caller sees a timeout.
+  await page.route('**/api/ops/reload', (route) => {
+    exit = 'applied-before-timeout';
+    return route.fulfill({ status: 504, json: { error: 'timeout' } });
+  }, { times: 1 });
+  await button('Hot Reload').click();
+  await page.getByText('Hot reload could not be confirmed').waitFor();
+  await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('applied-before-timeout').waitFor();
   // Hold one member of the refresh after /configs has returned the old mode.
   let unblock;
   const held = new Promise((resolve) => { unblock = resolve; });
@@ -202,6 +210,14 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   acknowledge();
   await page.locator('html[data-mode="direct"]').waitFor();
   assert.deepEqual(writes, ['global', 'direct']);
+  // Simulate a different tab changing the mode while the UI still says Direct.
+  mode = 'global';
+  await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/mihomo/configs') && r.request().method() === 'PATCH'),
+    command('Switch to Direct mode'),
+  ]);
+  assert.equal(mode, 'direct');
+  assert.deepEqual(writes, ['global', 'direct', 'direct']);
   await button('Rule').click();
   await page.locator('html[data-mode="rule"]').waitFor();
   await page.unroute('**/mihomo/configs', patchMode);
@@ -293,6 +309,16 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByPlaceholder(/e.g. github.com/).fill('fresh.invalid');
   await button('Simulate').click();
   await page.getByText(/Possible Exit Chain/).locator('..').getByText('new-policy', { exact: true }).waitFor();
+  await page.route('**/api/ops/reload', (route) => {
+    fallback = 'applied-without-ack';
+    return route.fulfill({ status: 200, json: {} });
+  }, { times: 1 });
+  await command('Hot-reload config.yaml');
+  await page.getByText('Hot reload could not be confirmed').waitFor();
+  await page.getByText('applied-without-ack', { exact: true }).first().waitFor();
+  assert.equal(await page.getByText(/Possible Exit Chain/).count(), 0);
+  await button('Simulate').click();
+  await page.getByText(/Possible Exit Chain/).waitFor();
   fallback = 'after-refresh';
   await page.getByTitle('Refresh all state').click();
   await page.getByText('after-refresh', { exact: true }).first().waitFor();

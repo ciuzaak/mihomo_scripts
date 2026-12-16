@@ -55,7 +55,9 @@ test('studio.sh refuses stale PID, mismatched start time and PID 0, then manages
     const pidfile = path.join(dir, '.mihomo-studio.pid');
     const script = path.join(dir, 'server/dist/index.js');
     await fs.writeFile(script, 'setInterval(() => {}, 1000)');
-    const run = async (action: string) => (await promisify(execFile)('bash', ['studio.sh', action],
+    const alias = path.join(dir, 'current');
+    await fs.symlink(dir, alias, 'dir');
+    const run = async (action: string, root = dir) => (await promisify(execFile)('bash', [path.join(root, 'studio.sh'), action],
       { cwd: dir, timeout: 9000 })).stdout;
     const other = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)']);
     const same = spawn(process.execPath, [script]);
@@ -83,9 +85,24 @@ test('studio.sh refuses stale PID, mismatched start time and PID 0, then manages
       await assert.rejects(run('start-prod'), /studio.sh stop/);
       assert.equal(await fs.readFile(pidfile, 'utf8'), running);
       await run('stop');
-      await run('start-prod');
+      await run('start-prod', alias);
+      const physicalPid = (await fs.readFile(pidfile, 'utf8')).split(' ')[0];
+      const argv = (await fs.readFile('/proc/' + physicalPid + '/cmdline', 'utf8')).split('\0');
+      assert.equal(argv[1], script);
       await assert.rejects(run('start-sandbox'), /studio.sh stop/);
       await run('stop');
+      // Before physical paths were recorded the old script used the alias.
+      const legacy = spawn(process.execPath, [path.join(alias, 'server/dist/index.js')]);
+      try {
+        await once(legacy, 'spawn');
+        await fs.writeFile(pidfile, legacy.pid + '\n');
+        assert.match(await run('status'), /运行中/);
+        const ended = once(legacy, 'exit');
+        await run('stop');
+        await ended;
+      } finally {
+        if (legacy.exitCode === null && !legacy.signalCode) legacy.kill();
+      }
       assert.match(await run('status'), /未运行/);
     } finally {
       other.kill();
