@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import http from 'node:http';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import Fastify from 'fastify';
@@ -146,6 +147,24 @@ test('REST and WebSocket proxy preserve the configured upstream path prefix', as
     assert.equal(message.toString(), '/edge/core/logs?level=info');
   } finally { client.close(); }
 });
+
+test('the REST timeout covers a stalled JSON body, including a connection snapshot',
+  { timeout: 20000 }, async (t) => {
+    await setup(t);
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.write('{"partial":');
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    config.mihomoApiUrl = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+    const app = await gateway(t);
+    const results = await Promise.all(['/mihomo/proxies', '/mihomo/connections'].map((url) => app.inject(url)));
+    for (const response of results) {
+      assert.equal(response.statusCode, 502);
+      assert.equal(response.json().upstreamError, true);
+    }
+  });
 
 test('refuse a pre-populated unknown sandbox executable or a linked directory', async (t) => {
   const dir = await setup(t);

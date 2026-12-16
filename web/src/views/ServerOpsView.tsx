@@ -135,6 +135,7 @@ export type EditorDraft = { text: string; meta: ConfigMeta; saveOnly: boolean };
 export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null> }> = ({ draft }) => {
   const {
     processStatus,
+    dashboardRevision,
     authStatus,
     resolvedTheme,
     pushToast,
@@ -229,14 +230,14 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
   useEffect(() => {
     if (tab === 'subscriptions') void loadSubscriptions();
     pendingEditorLoad.current = tab === 'editor';
-  }, [tab]);
+  }, [tab, dashboardRevision]);
 
   useEffect(() => {
     if (!pendingEditorLoad.current || busy !== null) return;
     pendingEditorLoad.current = false;
     if (!dirty && !loadingConfig) void loadConfigAndBackups();
     else if (dirty) void opsApi.backups().then((b) => setBackups(b.backups)).catch(() => {});
-  }, [tab, busy]);
+  }, [tab, busy, dashboardRevision]);
 
   useEffect(() => {
     if (tab !== 'service' || busy) return;
@@ -248,7 +249,7 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
       if (active) setSettingsError(true);
     });
     return () => { active = false; };
-  }, [tab, busy, settingsRetry]);
+  }, [tab, busy, settingsRetry, dashboardRevision]);
 
   const runOp = async (key: string, fn: () => Promise<string>) => {
     if (busy) return;

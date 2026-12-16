@@ -165,6 +165,33 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
     await input.press('Enter');
     await input.waitFor({ state: 'hidden' });
   };
+  // Delay the first acknowledgment after the kernel has applied Global.
+  const writes = [];
+  let acknowledge;
+  const first = new Promise((resolve) => { acknowledge = resolve; });
+  let applied;
+  const started = new Promise((resolve) => { applied = resolve; });
+  const patchMode = async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    mode = route.request().postDataJSON().mode;
+    writes.push(mode);
+    if (mode === 'global') {
+      applied();
+      await first;
+    }
+    await route.fulfill({ status: 204 });
+  };
+  await page.route('**/mihomo/configs', patchMode);
+  await command('Switch to Global mode');
+  await started;
+  await button('Direct').click();
+  assert.deepEqual(writes, ['global']);
+  acknowledge();
+  await page.locator('html[data-mode="direct"]').waitFor();
+  assert.deepEqual(writes, ['global', 'direct']);
+  await button('Rule').click();
+  await page.locator('html[data-mode="rule"]').waitFor();
+  await page.unroute('**/mihomo/configs', patchMode);
   await page.route('**/mihomo/proxies/Proxy', (route) => {
     assert.equal(route.request().method(), 'PUT');
     exit = route.request().postDataJSON().name;
@@ -284,6 +311,15 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   assert.equal(await button('Start Mihomo').count(), 0);
   await button('Refresh').click();
   await button('Start Mihomo').waitFor();
+  await page.route('**/api/ops/runtime-flags', (route) => route.fulfill({
+    json: { values: { 'allow-lan': true, ipv6: false, 'tcp-concurrent': true, 'unified-delay': true },
+      overrides: { 'allow-lan': true, ipv6: false }, defaults: { 'allow-lan': false, ipv6: true } },
+  }), { times: 1 });
+  await page.getByTitle('Refresh all state').click();
+  await flagState('LAN', true);
+  await button('Reset allow-lan').waitFor();
+  await page.getByTitle('Refresh all state').click();
+  await flagState('LAN', false);
   await lan.click();
   await flagState('LAN', true);
   await page.reload();

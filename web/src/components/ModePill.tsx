@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { Compass, Globe, Zap } from 'lucide-react';
-import { mihomoApi } from '../lib/api';
 import { useI18n, type MessageKey } from '../lib/i18n';
-import { useAppStore } from '../store/useAppStore';
+import { switchProxyMode, useAppStore } from '../store/useAppStore';
 import type { ProxyMode } from '../types/mihomo';
 
 const MODES: Array<{
@@ -33,16 +32,15 @@ const MODES: Array<{
 ];
 
 export const ModePill: React.FC = () => {
-  const { proxyMode, modeStale, setProxyMode, pushToast } = useAppStore();
+  const { proxyMode, modeStale, pushToast } = useAppStore();
   const { t } = useI18n();
   const [switching, setSwitching] = useState(false);
 
   const handleSelect = async (mode: ProxyMode) => {
-    if ((!modeStale && mode === proxyMode) || switching) return;
+    if (switching) return;
     setSwitching(true);
     try {
-      await mihomoApi.patchConfigs({ mode });
-      setProxyMode(mode);
+      await switchProxyMode(mode);
       const item = MODES.find((m) => m.id === mode);
       pushToast({ kind: 'success', title: t('mode.switched', { mode: item ? t(item.labelKey) : mode }) });
     } catch (err) {

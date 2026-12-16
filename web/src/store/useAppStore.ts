@@ -40,6 +40,7 @@ export interface ToastItem {
 }
 
 interface AppState {
+  dashboardRevision: number;
   view: NavView;
   setView: (v: NavView) => void;
 
@@ -117,6 +118,7 @@ const initialLang = getInitialLang();
 persistLang(initialLang);
 
 export const useAppStore = create<AppState>((set, get) => ({
+  dashboardRevision: 0,
   view: 'overview',
   setView: (view) => set({ view }),
 
@@ -223,6 +225,31 @@ let modeRevision = 0;
 let proxyRevision = 0;
 let processRevision = 0;
 
+// Serialize all mode writes, including selections from the command palette.
+// A failed request must not prevent the next queued selection from running.
+let modeQueue = Promise.resolve();
+export function switchProxyMode(mode: ProxyMode) {
+  const { authStatus } = useAppStore.getState();
+  const write = modeQueue.then(async () => {
+    const current = useAppStore.getState();
+    if (!authStatus || current.authStatus !== authStatus) throw new Error('会话已变更');
+    if (!current.modeStale && current.proxyMode === mode) return;
+    try {
+      await mihomoApi.patchConfigs({ mode });
+    } catch (error) {
+      if (useAppStore.getState().authStatus === authStatus) {
+        modeRevision++;
+        useAppStore.getState().setMihomoConfig(null);
+      }
+      throw error;
+    }
+    const state = useAppStore.getState();
+    if (state.authStatus === authStatus) state.setProxyMode(mode);
+  });
+  modeQueue = write.catch(() => {});
+  return write;
+}
+
 export async function refreshProcessStatus() {
   const id = ++processRevision;
   const { authStatus } = useAppStore.getState();
@@ -278,5 +305,6 @@ export async function refreshDashboard() {
     state.setMihomoConfig({ ...cfg.value, mode: state.proxyMode });
   }
   if (proxyAtStart === proxyRevision) state.setProxies(prx.status === 'fulfilled' ? prx.value.proxies : {});
+  useAppStore.setState({ dashboardRevision: state.dashboardRevision + 1 });
   return [ver, cfg, prx, ops].every((r) => r.status === 'fulfilled');
 }

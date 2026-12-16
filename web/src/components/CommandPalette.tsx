@@ -16,11 +16,11 @@ import {
   Sun,
   Zap,
 } from 'lucide-react';
-import { mihomoApi, opsApi } from '../lib/api';
+import { opsApi } from '../lib/api';
 import { getLatestDelay, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { setThemeWithRipple } from '../lib/theme';
-import { refreshDashboard, selectAndVerifyProxy, useAppStore } from '../store/useAppStore';
+import { refreshDashboard, selectAndVerifyProxy, switchProxyMode, useAppStore } from '../store/useAppStore';
 import type { NavView } from '../types/mihomo';
 import { ProxyAvatar } from './ProxyAvatar';
 
@@ -40,7 +40,6 @@ export const CommandPalette: React.FC = () => {
     setView,
     setThemePreference,
     proxies,
-    setProxyMode,
     pushToast,
   } = useAppStore();
   const { lang, setLang, t } = useI18n();
@@ -95,8 +94,7 @@ export const CommandPalette: React.FC = () => {
         run: async () => {
           setCommandPaletteOpen(false);
           try {
-            await mihomoApi.patchConfigs({ mode: 'rule' });
-            setProxyMode('rule');
+            await switchProxyMode('rule');
             pushToast({ kind: 'success', title: t('mode.switched', { mode: t('mode.rule') }) });
           } catch (err) {
             pushToast({ kind: 'warning', title: t('mode.failed'), detail: err instanceof Error ? err.message : String(err) });
@@ -111,8 +109,7 @@ export const CommandPalette: React.FC = () => {
         run: async () => {
           setCommandPaletteOpen(false);
           try {
-            await mihomoApi.patchConfigs({ mode: 'global' });
-            setProxyMode('global');
+            await switchProxyMode('global');
             pushToast({ kind: 'success', title: t('mode.switched', { mode: t('mode.global') }) });
           } catch (err) {
             pushToast({ kind: 'warning', title: t('mode.failed'), detail: err instanceof Error ? err.message : String(err) });
@@ -127,8 +124,7 @@ export const CommandPalette: React.FC = () => {
         run: async () => {
           setCommandPaletteOpen(false);
           try {
-            await mihomoApi.patchConfigs({ mode: 'direct' });
-            setProxyMode('direct');
+            await switchProxyMode('direct');
             pushToast({ kind: 'success', title: t('mode.switched', { mode: t('mode.direct') }) });
           } catch (err) {
             pushToast({ kind: 'warning', title: t('mode.failed'), detail: err instanceof Error ? err.message : String(err) });
@@ -231,7 +227,7 @@ export const CommandPalette: React.FC = () => {
     }
 
     return list;
-  }, [proxies, lang, pushToast, setCommandPaletteOpen, setLang, setProxyMode, setThemePreference, setView]);
+  }, [proxies, lang, pushToast, setCommandPaletteOpen, setLang, setThemePreference, setView]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

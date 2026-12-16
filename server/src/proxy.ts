@@ -126,18 +126,16 @@ export function registerMihomoProxy(app: FastifyInstance): void {
       }
     }
 
+    const controller = new AbortController();
+    const timeoutMs = req.url.includes('/delay') ? 15000 : 12000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const controller = new AbortController();
-      const timeoutMs = req.url.includes('/delay') ? 15000 : 12000;
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-
       const res = await fetch(upstreamUrl, {
         method,
         headers,
         body,
         signal: controller.signal,
       });
-      clearTimeout(timer);
 
       reply.code(res.status);
       const contentType = res.headers.get('content-type');
@@ -147,17 +145,21 @@ export function registerMihomoProxy(app: FastifyInstance): void {
         return reply.send();
       }
       // For ordinary HTTP clients the live endpoints can stream indefinitely.
-      if (res.body && wsPaths.includes(req.url.split('?')[0])) {
+      const endpoint = req.url.split('?')[0];
+      if (method === 'GET' && res.body && wsPaths.includes(endpoint) && endpoint !== '/mihomo/connections') {
+        clearTimeout(timer);
         return reply.send(res.body);
       }
       const text = await res.text();
       return reply.send(text);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      return reply.code(502).send({
+      return reply.code(502).type('application/json').send({
         error: `无法连接 Mihomo API (${config.mihomoApiUrl}): ${message}`,
         upstreamError: true,
       });
+    } finally {
+      clearTimeout(timer);
     }
   };
 
