@@ -1,0 +1,241 @@
+import type {
+  AuthStatus,
+  ConfigBackup,
+  DnsQueryResponse,
+  MihomoConfig,
+  MihomoVersion,
+  OpsSubscription,
+  ProcessStatus,
+  ProxiesResponse,
+  ProxyProvidersResponse,
+  ReleaseCheck,
+  RuleItem,
+  RuleProvider,
+  UpdateProgressEvent,
+} from '../types/mihomo';
+
+let panelToken = localStorage.getItem('mihomo-studio-token') || '';
+
+export function setPanelToken(token: string) {
+  panelToken = token;
+  if (token) localStorage.setItem('mihomo-studio-token', token);
+  else localStorage.removeItem('mihomo-studio-token');
+}
+
+export function getPanelToken(): string {
+  return panelToken;
+}
+
+export class ApiError extends Error {
+  status: number;
+  readOnlyBlocked?: boolean;
+  authRequired?: boolean;
+
+  constructor(message: string, status: number, extra?: { readOnlyBlocked?: boolean; authRequired?: boolean }) {
+    super(message);
+    this.status = status;
+    this.readOnlyBlocked = extra?.readOnlyBlocked;
+    this.authRequired = extra?.authRequired;
+  }
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers || {});
+  if (panelToken) {
+    headers.set('Authorization', `Bearer ${panelToken}`);
+  }
+  if (init?.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(url, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { message: text };
+  }
+
+  if (!res.ok) {
+    const obj = (data || {}) as Record<string, unknown>;
+    const msg =
+      (typeof obj.error === 'string' && obj.error) ||
+      (typeof obj.message === 'string' && obj.message) ||
+      `请求失败 (${res.status})`;
+    throw new ApiError(msg, res.status, {
+      readOnlyBlocked: Boolean(obj.readOnlyBlocked),
+      authRequired: Boolean(obj.authRequired),
+    });
+  }
+
+  return data as T;
+}
+
+export function buildWsUrl(path: string): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = new URL(path, `${proto}//${window.location.host}`);
+  if (panelToken) url.searchParams.set('token', panelToken);
+  return url.toString();
+}
+
+export function buildSseUrl(path: string): string {
+  const url = new URL(path, window.location.origin);
+  if (panelToken) url.searchParams.set('token', panelToken);
+  return url.toString();
+}
+
+// Auth
+export const authApi = {
+  status: () => request<AuthStatus>('/api/auth/status'),
+  login: (secret: string) =>
+    request<{ ok: boolean; token?: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ secret }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+};
+
+// Mihomo Core API (via backend proxy)
+export const mihomoApi = {
+  version: () => request<MihomoVersion>('/mihomo/version'),
+  configs: () => request<MihomoConfig>('/mihomo/configs'),
+  patchConfigs: (patch: Partial<MihomoConfig>) =>
+    request<void>('/mihomo/configs', { method: 'PATCH', body: JSON.stringify(patch) }),
+  proxies: () => request<ProxiesResponse>('/mihomo/proxies'),
+  selectProxy: (group: string, name: string) =>
+    request<void>(`/mihomo/proxies/${encodeURIComponent(group)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name }),
+    }),
+  testProxyDelay: (name: string, url = 'https://www.gstatic.com/generate_204', timeout = 5000) =>
+    request<{ delay: number }>(
+      `/mihomo/proxies/${encodeURIComponent(name)}/delay?url=${encodeURIComponent(url)}&timeout=${timeout}`,
+    ),
+  testGroupDelay: (group: string, url = 'https://www.gstatic.com/generate_204', timeout = 5000) =>
+    request<Record<string, number>>(
+      `/mihomo/group/${encodeURIComponent(group)}/delay?url=${encodeURIComponent(url)}&timeout=${timeout}`,
+    ),
+  proxyProviders: () => request<ProxyProvidersResponse>('/mihomo/providers/proxies'),
+  updateProxyProvider: (name: string) =>
+    request<void>(`/mihomo/providers/proxies/${encodeURIComponent(name)}`, { method: 'PUT' }),
+  healthcheckProxyProvider: (name: string) =>
+    request<void>(`/mihomo/providers/proxies/${encodeURIComponent(name)}/healthcheck`),
+  closeConnection: (id: string) =>
+    request<void>(`/mihomo/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  closeAllConnections: () => request<void>('/mihomo/connections', { method: 'DELETE' }),
+  rules: () => request<{ rules: RuleItem[] }>('/mihomo/rules'),
+  ruleProviders: () => request<{ providers: Record<string, RuleProvider> }>('/mihomo/providers/rules'),
+  updateRuleProvider: (name: string) =>
+    request<void>(`/mihomo/providers/rules/${encodeURIComponent(name)}`, { method: 'PUT' }),
+  dnsQuery: (name: string, type = 'A') =>
+    request<DnsQueryResponse>(
+      `/mihomo/dns/query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,
+    ),
+  flushFakeIp: () => request<void>('/mihomo/cache/fakeip/flush', { method: 'POST' }),
+  updateGeo: () => request<void>('/mihomo/configs/geo', { method: 'POST' }),
+};
+
+// Host Ops API
+export const opsApi = {
+  status: () => request<ProcessStatus>('/api/ops/status'),
+  start: () => request<{ started: boolean; pid: number | null; message: string }>('/api/ops/start', { method: 'POST' }),
+  stop: () => request<{ stopped: number[]; message: string }>('/api/ops/stop', { method: 'POST' }),
+  restart: (flushCache = false) =>
+    request<{ message: string; removedCache: string[]; pid: number | null }>('/api/ops/restart', {
+      method: 'POST',
+      body: JSON.stringify({ flushCache }),
+    }),
+  reload: () => request<{ ok: boolean; message: string }>('/api/ops/reload', { method: 'POST' }),
+  flushCache: () => request<{ removed: string[] }>('/api/ops/flush-cache', { method: 'POST' }),
+  getConfig: () =>
+    request<{
+      content: string;
+      size: number;
+      mtime: string | null;
+      validation: { valid: boolean; error?: string; stats?: { proxies: number; proxyGroups: number; rules: number; mode?: string; port?: number } };
+    }>('/api/ops/config'),
+  diffConfig: (content: string) =>
+    request<{ patch: string; addedLines: number; removedLines: number; changed: boolean }>('/api/ops/config/diff', {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    }),
+  saveConfig: (content: string, reloadMode: 'none' | 'hot' | 'restart' = 'hot') =>
+    request<{ saved: boolean; backupName: string | null; reloadMessage?: string }>('/api/ops/config', {
+      method: 'PUT',
+      body: JSON.stringify({ content, reloadMode }),
+    }),
+  backups: () => request<{ backups: ConfigBackup[] }>('/api/ops/config/backups'),
+  backupDiff: (name: string) =>
+    request<{ patch: string; addedLines: number; removedLines: number; changed: boolean }>(
+      `/api/ops/config/backups/${encodeURIComponent(name)}/diff`,
+    ),
+  restoreBackup: (name: string, reloadMode: 'none' | 'hot' | 'restart' = 'hot') =>
+    request<{ restored: string; reloadMessage?: string }>(
+      `/api/ops/config/backups/${encodeURIComponent(name)}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reloadMode }),
+      },
+    ),
+  subscriptions: () => request<{ subscriptions: OpsSubscription[] }>('/api/ops/subscriptions'),
+  addSubscription: (name: string, url: string) =>
+    request<OpsSubscription>('/api/ops/subscriptions', {
+      method: 'POST',
+      body: JSON.stringify({ name, url }),
+    }),
+  deleteSubscription: (id: string) =>
+    request<{ deleted: boolean }>(`/api/ops/subscriptions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  previewSubscription: (target: { id?: string; url?: string }) =>
+    request<{
+      validation: { valid: boolean; error?: string; stats?: { proxies: number; proxyGroups: number; rules: number } };
+      diff: { patch: string; addedLines: number; removedLines: number; changed: boolean };
+      size: number;
+    }>('/api/ops/subscriptions/preview', {
+      method: 'POST',
+      body: JSON.stringify(target),
+    }),
+  applySubscription: (target: { id?: string; url?: string; reloadMode?: 'hot' | 'restart' | 'none' }) =>
+    request<{ ok: boolean; backupName: string | null; reloadMessage?: string }>('/api/ops/subscriptions/apply', {
+      method: 'POST',
+      body: JSON.stringify(target),
+    }),
+  checkUpdate: () => request<ReleaseCheck>('/api/ops/update/check'),
+  rollbackKernel: () =>
+    request<{ ok: boolean; version: string; message: string }>('/api/ops/update/rollback', {
+      method: 'POST',
+    }),
+  streamKernelUpdate: (
+    onEvent: (ev: UpdateProgressEvent) => void,
+    version?: string,
+  ): (() => void) => {
+    const query = version ? `?version=${encodeURIComponent(version)}` : '';
+    const es = new EventSource(buildSseUrl(`/api/ops/update/stream${query}`));
+    es.addEventListener('progress', (e) => {
+      try {
+        const parsed = JSON.parse((e as MessageEvent).data) as UpdateProgressEvent;
+        onEvent(parsed);
+        if (parsed.stage === 'done' || parsed.stage === 'error') {
+          es.close();
+        }
+      } catch {
+        // ignore
+      }
+    });
+    es.onerror = () => {
+      es.close();
+    };
+    return () => es.close();
+  },
+};

@@ -1,0 +1,168 @@
+import { create } from 'zustand';
+import type {
+  AuthStatus,
+  MihomoConfig,
+  MihomoVersion,
+  NavView,
+  ProcessStatus,
+  ProxyMode,
+  ProxyNode,
+  TrafficPoint,
+} from '../types/mihomo';
+import { getInitialTheme, type ThemeMode } from '../lib/theme';
+
+export interface ToastItem {
+  id: string;
+  kind: 'success' | 'error' | 'info' | 'warning';
+  title: string;
+  detail?: string;
+}
+
+interface AppState {
+  view: NavView;
+  setView: (v: NavView) => void;
+
+  theme: ThemeMode;
+  setTheme: (t: ThemeMode) => void;
+
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
+
+  authStatus: AuthStatus | null;
+  setAuthStatus: (s: AuthStatus) => void;
+
+  mihomoVersion: MihomoVersion | null;
+  setMihomoVersion: (v: MihomoVersion | null) => void;
+
+  mihomoConfig: MihomoConfig | null;
+  setMihomoConfig: (c: MihomoConfig | null) => void;
+
+  proxyMode: ProxyMode;
+  setProxyMode: (m: ProxyMode) => void;
+
+  proxies: Record<string, ProxyNode>;
+  setProxies: (p: Record<string, ProxyNode>) => void;
+
+  processStatus: ProcessStatus | null;
+  setProcessStatus: (s: ProcessStatus | null) => void;
+
+  // Live telemetry
+  trafficHistory: TrafficPoint[];
+  pushTraffic: (up: number, down: number) => void;
+  currentUp: number;
+  currentDown: number;
+  memoryInuse: number;
+  setMemoryInuse: (bytes: number) => void;
+  activeConnCount: number;
+  downloadTotal: number;
+  uploadTotal: number;
+  setConnSummary: (count: number, dl: number, ul: number) => void;
+
+  // Favorites (persisted)
+  favorites: string[];
+  toggleFavorite: (name: string) => void;
+
+  // Delay test URL setting
+  delayTestUrl: string;
+  setDelayTestUrl: (url: string) => void;
+
+  // Toasts
+  toasts: ToastItem[];
+  pushToast: (t: Omit<ToastItem, 'id'>) => void;
+  dismissToast: (id: string) => void;
+}
+
+const FAV_KEY = 'mihomo-studio-favorites';
+const TEST_URL_KEY = 'mihomo-studio-delay-url';
+
+function loadFavorites(): string[] {
+  try {
+    const raw = localStorage.getItem(FAV_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  view: 'overview',
+  setView: (view) => set({ view }),
+
+  theme: getInitialTheme(),
+  setTheme: (theme) => set({ theme }),
+
+  commandPaletteOpen: false,
+  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+
+  authStatus: null,
+  setAuthStatus: (authStatus) => set({ authStatus }),
+
+  mihomoVersion: null,
+  setMihomoVersion: (mihomoVersion) => set({ mihomoVersion }),
+
+  mihomoConfig: null,
+  setMihomoConfig: (mihomoConfig) => {
+    const rawMode = (mihomoConfig?.mode || 'rule').toLowerCase();
+    const proxyMode: ProxyMode =
+      rawMode === 'global' ? 'global' : rawMode === 'direct' ? 'direct' : 'rule';
+    document.documentElement.setAttribute('data-mode', proxyMode);
+    set({ mihomoConfig, proxyMode });
+  },
+
+  proxyMode: 'rule',
+  setProxyMode: (proxyMode) => {
+    document.documentElement.setAttribute('data-mode', proxyMode);
+    set({ proxyMode });
+  },
+
+  proxies: {},
+  setProxies: (proxies) => set({ proxies }),
+
+  processStatus: null,
+  setProcessStatus: (processStatus) => set({ processStatus }),
+
+  trafficHistory: Array.from({ length: 48 }, (_, i) => ({
+    ts: Date.now() - (48 - i) * 1000,
+    up: 0,
+    down: 0,
+  })),
+  pushTraffic: (up, down) =>
+    set((state) => {
+      const next = [...state.trafficHistory.slice(-59), { ts: Date.now(), up, down }];
+      return { trafficHistory: next, currentUp: up, currentDown: down };
+    }),
+  currentUp: 0,
+  currentDown: 0,
+  memoryInuse: 0,
+  setMemoryInuse: (memoryInuse) => set({ memoryInuse }),
+  activeConnCount: 0,
+  downloadTotal: 0,
+  uploadTotal: 0,
+  setConnSummary: (activeConnCount, downloadTotal, uploadTotal) =>
+    set({ activeConnCount, downloadTotal, uploadTotal }),
+
+  favorites: loadFavorites(),
+  toggleFavorite: (name) => {
+    const cur = get().favorites;
+    const next = cur.includes(name) ? cur.filter((x) => x !== name) : [...cur, name];
+    localStorage.setItem(FAV_KEY, JSON.stringify(next));
+    set({ favorites: next });
+  },
+
+  delayTestUrl: localStorage.getItem(TEST_URL_KEY) || 'https://www.gstatic.com/generate_204',
+  setDelayTestUrl: (url) => {
+    localStorage.setItem(TEST_URL_KEY, url);
+    set({ delayTestUrl: url });
+  },
+
+  toasts: [],
+  pushToast: (t) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    set((s) => ({ toasts: [...s.toasts.slice(-4), { ...t, id }] }));
+    setTimeout(() => {
+      get().dismissToast(id);
+    }, 4200);
+  },
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) })),
+}));

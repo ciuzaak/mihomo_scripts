@@ -1,4 +1,24 @@
-*
-!*.sh
-!.gitignore
-!README.md
+# Mihomo runtime files & binaries
+/mihomo
+/mihomo.bak
+/config.yaml
+/config.yaml.bak
+/config.yaml.*
+*.mmdb
+*.metadb
+*.dat
+/cache.db
+/runtime.log
+/rule_provider/
+/backups/
+socat.sh
+
+# Node / Build / Env
+node_modules/
+dist/
+.env
+.env.local
+.mihomo-studio.pid
+.mihomo-studio.log
+*.log
+.DS_Store

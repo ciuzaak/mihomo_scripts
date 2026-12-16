@@ -1,0 +1,532 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
+import {
+  Check,
+  EyeOff,
+  Gauge,
+  RefreshCw,
+  Search,
+  Settings2,
+  Star,
+  Zap,
+} from 'lucide-react';
+import { mihomoApi } from '../lib/api';
+import {
+  extractNodeFlag,
+  formatBytes,
+  formatExpireDays,
+  formatRelativeTime,
+  getLatencyColor,
+  getLatestDelay,
+} from '../lib/format';
+import { useAppStore } from '../store/useAppStore';
+import type { ProxyProvider } from '../types/mihomo';
+
+type SortKey = 'default' | 'delay-asc' | 'delay-desc' | 'name';
+
+const GROUP_TYPES = new Set(['Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay']);
+
+export const ProxiesView: React.FC = () => {
+  const {
+    proxies,
+    setProxies,
+    favorites,
+    toggleFavorite,
+    delayTestUrl,
+    setDelayTestUrl,
+    pushToast,
+  } = useAppStore();
+
+  const [activeGroupName, setActiveGroupName] = useState<string>('');
+  const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<SortKey>('default');
+  const [hideTimeout, setHideTimeout] = useState(false);
+  const [onlyFav, setOnlyFav] = useState(false);
+  const [racingGroup, setRacingGroup] = useState(false);
+  const [testingNode, setTestingNode] = useState<string | null>(null);
+  const [delays, setDelays] = useState<Record<string, number>>({});
+  const [providers, setProviders] = useState<ProxyProvider[]>([]);
+  const [showProviders, setShowProviders] = useState(false);
+  const [showUrlEdit, setShowUrlEdit] = useState(false);
+  const [urlDraft, setUrlDraft] = useState(delayTestUrl);
+
+  const loadProxiesAndProviders = async () => {
+    try {
+      const [pRes, provRes] = await Promise.all([
+        mihomoApi.proxies(),
+        mihomoApi.proxyProviders().catch(() => ({ providers: {} })),
+      ]);
+      setProxies(pRes.proxies);
+      setProviders(
+        Object.values(provRes.providers).filter((p) => p.vehicleType !== 'Compatible'),
+      );
+    } catch (err) {
+      pushToast({
+        kind: 'error',
+        title: '获取节点列表失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  useEffect(() => {
+    void loadProxiesAndProviders();
+  }, []);
+
+  const groups = useMemo(() => {
+    const all = Object.values(proxies).filter(
+      (p) => GROUP_TYPES.has(p.type) && Array.isArray(p.all) && p.all.length > 0 && !p.hidden,
+    );
+    // Order by GLOBAL group order if available, keeping GLOBAL at end
+    const globalOrder = proxies['GLOBAL']?.all || [];
+    return all.sort((a, b) => {
+      if (a.name === 'GLOBAL') return 1;
+      if (b.name === 'GLOBAL') return -1;
+      const ia = globalOrder.indexOf(a.name);
+      const ib = globalOrder.indexOf(b.name);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [proxies]);
+
+  useEffect(() => {
+    if (groups.length > 0 && (!activeGroupName || !proxies[activeGroupName])) {
+      setActiveGroupName(groups[0].name);
+    }
+  }, [groups, activeGroupName, proxies]);
+
+  const activeGroup = proxies[activeGroupName];
+
+  const getNodeDelay = (name: string): number | null => {
+    if (delays[name] !== undefined) return delays[name];
+    return getLatestDelay(proxies[name]?.history);
+  };
+
+  const displayedNodes = useMemo(() => {
+    if (!activeGroup?.all) return [];
+    const q = search.trim().toLowerCase();
+    let list = activeGroup.all.map((name, idx) => ({
+      name,
+      idx,
+      node: proxies[name],
+      delay: getNodeDelay(name),
+    }));
+
+    if (q) {
+      list = list.filter(
+        (item) =>
+          item.name.toLowerCase().includes(q) ||
+          (item.node?.type || '').toLowerCase().includes(q),
+      );
+    }
+    if (hideTimeout) {
+      list = list.filter((item) => item.delay === null || item.delay > 0);
+    }
+    if (onlyFav) {
+      list = list.filter((item) => favorites.includes(item.name));
+    }
+
+    if (sortBy === 'delay-asc') {
+      list.sort((a, b) => {
+        const da = a.delay && a.delay > 0 ? a.delay : 999999;
+        const db = b.delay && b.delay > 0 ? b.delay : 999999;
+        return da - db;
+      });
+    } else if (sortBy === 'delay-desc') {
+      list.sort((a, b) => {
+        const da = a.delay && a.delay > 0 ? a.delay : -1;
+        const db = b.delay && b.delay > 0 ? b.delay : -1;
+        return db - da;
+      });
+    } else if (sortBy === 'name') {
+      list.sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    return list;
+  }, [activeGroup, proxies, search, hideTimeout, onlyFav, sortBy, delays, favorites]);
+
+  const handleSelectNode = async (nodeName: string) => {
+    if (!activeGroup) return;
+    if (activeGroup.type !== 'Selector') {
+      pushToast({
+        kind: 'info',
+        title: `「${activeGroup.name}」为自动策略组 (${activeGroup.type})`,
+        detail: '只有 Selector 类型分组支持手动指定节点',
+      });
+      return;
+    }
+    try {
+      await mihomoApi.selectProxy(activeGroup.name, nodeName);
+      const refreshed = await mihomoApi.proxies();
+      setProxies(refreshed.proxies);
+      pushToast({ kind: 'success', title: `已切换「${activeGroup.name}」→ ${nodeName}` });
+    } catch (err) {
+      pushToast({
+        kind: 'warning',
+        title: '无法切换节点',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleTestSingle = async (e: React.MouseEvent, nodeName: string) => {
+    e.stopPropagation();
+    setTestingNode(nodeName);
+    try {
+      const res = await mihomoApi.testProxyDelay(nodeName, delayTestUrl);
+      setDelays((prev) => ({ ...prev, [nodeName]: res.delay }));
+    } catch {
+      setDelays((prev) => ({ ...prev, [nodeName]: 0 }));
+    } finally {
+      setTestingNode(null);
+    }
+  };
+
+  // Latency Race! Tests whole group and triggers spring reorder when sorting by latency
+  const handleGroupRace = async () => {
+    if (!activeGroup || racingGroup) return;
+    setRacingGroup(true);
+    try {
+      const res = await mihomoApi.testGroupDelay(activeGroup.name, delayTestUrl);
+      const next: Record<string, number> = {};
+      for (const name of activeGroup.all || []) {
+        next[name] = res[name] ?? 0;
+      }
+      setDelays((prev) => ({ ...prev, ...next }));
+      if (sortBy === 'default') {
+        setSortBy('delay-asc');
+      }
+      const aliveCount = Object.values(res).filter((d) => d > 0).length;
+      pushToast({
+        kind: 'success',
+        title: `「${activeGroup.name}」竞速测速完成`,
+        detail: `${aliveCount} / ${(activeGroup.all || []).length} 个节点可用`,
+      });
+      const refreshed = await mihomoApi.proxies();
+      setProxies(refreshed.proxies);
+    } catch (err) {
+      pushToast({
+        kind: 'error',
+        title: '测速失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRacingGroup(false);
+    }
+  };
+
+  const handleUpdateProvider = async (name: string) => {
+    try {
+      await mihomoApi.updateProxyProvider(name);
+      pushToast({ kind: 'success', title: `代理集合「${name}」已更新` });
+      void loadProxiesAndProviders();
+    } catch (err) {
+      pushToast({
+        kind: 'warning',
+        title: '更新代理集合失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Group Tabs Strip */}
+      <div className="bento-card p-3">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {groups.map((g) => {
+            const active = g.name === activeGroupName;
+            return (
+              <button
+                key={g.name}
+                type="button"
+                onClick={() => setActiveGroupName(g.name)}
+                className={`relative shrink-0 px-3.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                  active
+                    ? 'text-indigo-600 dark:text-indigo-200'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="proxy-group-tab"
+                    transition={{ type: 'spring', stiffness: 430, damping: 32 }}
+                    className="absolute inset-0 rounded-xl bg-indigo-500/12 dark:bg-indigo-500/20 border border-indigo-500/25"
+                  />
+                )}
+                <div className="relative z-10 flex items-center gap-2">
+                  <span className="text-xs font-bold">{g.name}</span>
+                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-subtle)]">
+                    {g.all?.length || 0}
+                  </span>
+                </div>
+                <div className="relative z-10 text-[10px] opacity-80 truncate max-w-[140px] mt-0.5">
+                  {g.now || g.type}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Controls & Latency Race Toolbar */}
+      <div className="bento-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+            <div className="flex items-center gap-2 flex-1 max-w-xs px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] focus-within:border-indigo-500/40">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="筛选节点名或协议 (VLESS/Trojan)..."
+                className="flex-1 bg-transparent text-xs outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              />
+            </div>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortKey)}
+              className="px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none cursor-pointer"
+            >
+              <option value="default">默认排序</option>
+              <option value="delay-asc">延迟由低到高</option>
+              <option value="delay-desc">延迟由高到低</option>
+              <option value="name">按名称排序</option>
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setHideTimeout((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                hideTimeout
+                  ? 'bg-indigo-500/14 border-indigo-500/30 text-indigo-600 dark:text-indigo-300'
+                  : 'bg-[var(--bg-subtle)] border-transparent text-[var(--text-secondary)]'
+              }`}
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              <span>隐藏超时</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOnlyFav((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                onlyFav
+                  ? 'bg-amber-500/14 border-amber-500/30 text-amber-600 dark:text-amber-300'
+                  : 'bg-[var(--bg-subtle)] border-transparent text-[var(--text-secondary)]'
+              }`}
+            >
+              <Star className="w-3.5 h-3.5" />
+              <span>仅收藏</span>
+            </button>
+
+            {providers.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowProviders((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <span>代理集合 ({providers.length})</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowUrlEdit((v) => !v)}
+              className="p-2 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              title="设置测速 URL"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+            </button>
+
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              disabled={racingGroup || !activeGroup}
+              onClick={handleGroupRace}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 text-white text-xs font-semibold shadow-md shadow-indigo-500/25 hover:brightness-105 transition cursor-pointer disabled:opacity-60"
+            >
+              <Gauge className={`w-3.5 h-3.5 ${racingGroup ? 'animate-spin' : ''}`} />
+              <span>{racingGroup ? '竞速测速中...' : '一键竞速测速'}</span>
+            </motion.button>
+          </div>
+        </div>
+
+        {showUrlEdit && (
+          <div className="flex items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+            <span className="text-[11px] text-[var(--text-muted)] shrink-0">测速地址:</span>
+            <input
+              value={urlDraft}
+              onChange={(e) => setUrlDraft(e.target.value)}
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-subtle)] text-xs font-mono-num outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setDelayTestUrl(urlDraft.trim() || 'https://www.gstatic.com/generate_204');
+                setShowUrlEdit(false);
+                pushToast({ kind: 'success', title: '测速 URL 已保存' });
+              }}
+              className="px-3 py-1.5 rounded-lg bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+            >
+              保存
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Proxy Providers Quota Cards */}
+      {showProviders && providers.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {providers.map((prov) => {
+            const info = prov.subscriptionInfo;
+            const used = (info?.Upload || 0) + (info?.Download || 0);
+            const total = info?.Total || 0;
+            const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
+
+            return (
+              <div key={prov.name} className="bento-card p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-sm text-[var(--text-primary)]">{prov.name}</div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {prov.proxies.length} 个节点 · 更新于 {formatRelativeTime(prov.updatedAt)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateProvider(prov.name)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-indigo-500/14 text-xs font-medium cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>更新</span>
+                  </button>
+                </div>
+
+                {total > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-mono-num text-[var(--text-secondary)]">
+                      <span>
+                        已用 {formatBytes(used)} / {formatBytes(total)}
+                      </span>
+                      <span>{formatExpireDays(info?.Expire)}</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all duration-500"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Node Cards Grid with Framer Motion Spring Layout Reordering */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+        {displayedNodes.map(({ name, node, delay }) => {
+          const isSelected = activeGroup?.now === name;
+          const isFav = favorites.includes(name);
+          const lat = getLatencyColor(delay);
+          const flag = extractNodeFlag(name);
+          const isPinging = testingNode === name || racingGroup;
+
+          return (
+            <motion.div
+              key={name}
+              layout
+              transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              onClick={() => void handleSelectNode(name)}
+              className={`group relative bento-card p-3.5 cursor-pointer transition-all ${
+                isSelected
+                  ? 'ring-2 ring-indigo-500/70 bg-indigo-500/[0.06] dark:bg-indigo-500/[0.12]'
+                  : 'hover:border-indigo-500/35 hover:-translate-y-0.5'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-lg leading-none shrink-0">{flag}</span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--text-primary)] truncate" title={name}>
+                      {name}
+                    </div>
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[10px] font-mono-num text-[var(--text-secondary)]">
+                        {node?.type || 'Proxy'}
+                      </span>
+                      {node?.udp && (
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 text-[10px] font-mono-num text-cyan-600 dark:text-cyan-400">
+                          UDP
+                        </span>
+                      )}
+                      {node?.now && (
+                        <span className="text-[10px] text-[var(--text-muted)] truncate max-w-[100px]">
+                          → {node.now}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleFavorite(name);
+                    }}
+                    className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                      isFav
+                        ? 'text-amber-400'
+                        : 'text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:text-amber-400'
+                    }`}
+                    title="收藏节点"
+                  >
+                    <Star className="w-3.5 h-3.5" fill={isFav ? 'currentColor' : 'none'} />
+                  </button>
+                  {isSelected && (
+                    <span className="w-5 h-5 rounded-full bg-indigo-500 text-white flex items-center justify-center shadow-sm">
+                      <Check className="w-3 h-3" />
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={(e) => void handleTestSingle(e, name)}
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-mono-num font-medium transition-colors cursor-pointer ${lat.bg} ${lat.text}`}
+                  title="点击单独测速"
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${lat.dot} ${isPinging ? 'animate-ping' : ''}`}
+                  />
+                  <span>{isPinging ? '测速中...' : lat.label}</span>
+                </button>
+
+                <span className="text-[10px] text-[var(--text-muted)] opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                  <Zap className="w-3 h-3" />
+                  {isSelected ? '当前激活' : '点击切换'}
+                </span>
+              </div>
+            </motion.div>
+          );
+        })}
+      </div>
+
+      {displayedNodes.length === 0 && (
+        <div className="bento-card p-12 text-center text-xs text-[var(--text-muted)]">
+          当前筛选条件下没有匹配的节点
+        </div>
+      )}
+    </div>
+  );
+};
