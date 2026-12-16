@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { mihomoApi, opsApi } from '../lib/api';
+import { ApiError, mihomoApi, opsApi } from '../lib/api';
 import {
   getInitialThemePreference,
   resolveTheme,
@@ -238,6 +238,8 @@ export function switchProxyMode(mode: ProxyMode) {
     try {
       await mihomoApi.patchConfigs({ mode });
     } catch (error) {
+      // The local read-only guard rejected the request before forwarding it.
+      if (error instanceof ApiError && error.status === 403 && error.readOnlyBlocked) throw error;
       if (useAppStore.getState().authStatus === authStatus) {
         modeRevision++;
         useAppStore.getState().setMihomoConfig(null);

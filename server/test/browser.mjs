@@ -58,7 +58,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   const api = 'http://127.0.0.1:' + upstream.address().port;
   const child = spawn(process.execPath, ['dist/index.js'], {
     env: {
-      ...process.env, HOST: '127.0.0.1', PORT: '0', OPS_MODE: 'sandbox', SANDBOX_DIR: dir,
+      ...process.env, HOST: '127.0.0.1', PORT: '0', OPS_MODE: 'sandbox', READ_ONLY_PROXY: 'true', SANDBOX_DIR: dir,
       WEB_DIST_DIR: path.resolve('../web/dist'), LOG_LEVEL: 'info', PANEL_SECRET: 'test-only',
       MIHOMO_LINK: api + '/subscription', MIHOMO_API_URL: api, MIHOMO_SECRET: '',
     },
@@ -106,6 +106,18 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.locator('html[data-mode="direct"]').waitFor();
   await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('DIRECT', { exact: true }).waitFor();
   await page.getByText('8.0 KB/s', { exact: true }).first().waitFor();
+  // Use the real gateway here. A local read-only refusal preserves confirmed state.
+  for (const choice of ['Direct', 'Rule']) {
+    const [blocked] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/mihomo/configs') && r.request().method() === 'PATCH'),
+      button(choice).click(),
+    ]);
+    assert.equal(blocked.status(), 403);
+    assert.equal((await blocked.json()).readOnlyBlocked, true);
+    await page.getByRole('button', { name: choice, exact: true, disabled: false }).waitFor();
+    assert.equal(await page.getByText('Mode unknown', { exact: true }).count(), 0);
+    assert.ok(await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('DIRECT', { exact: true }).isVisible());
+  }
   for (const client of ws.clients) if (client.endpoint === '/traffic') client.terminate();
   const down = page.getByText(/Live metrics interrupted/);
   await down.waitFor();

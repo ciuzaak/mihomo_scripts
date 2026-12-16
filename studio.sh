@@ -56,6 +56,23 @@ is_running() {
     studio_stamp="$actual"
 }
 
+# The caller's PORT may differ from the one inherited by the running server.
+# Never print other environment fields or advertise a dynamically assigned port.
+studio_port_label() {
+    local env_file="/proc/$1/environ" item port=9099
+    [[ -r "$env_file" ]] || return 0
+    while IFS= read -r -d '' item; do
+        if [[ "$item" == PORT=* ]]; then
+            port=${item#PORT=}
+            break
+        fi
+    done 2>/dev/null < "$env_file" || return 0
+    port=${port:-9099}
+    if [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port > 0 && 10#$port <= 65535 )); then
+        printf ', 端口: %d' "$((10#$port))"
+    fi
+}
+
 stop_server() {
     if ! is_running; then
         rm -f -- "$PID_FILE"
@@ -110,7 +127,7 @@ start_server() {
     sleep 1
     if stamp=$(studio_identity "$pid"); then
         printf '%s %s\n' "$pid" "$stamp" > "$PID_FILE"
-        echo "Mihomo Studio 已在 ${mode} 模式下启动 (PID: ${pid}, 端口: ${PORT:-9099})"
+        echo "Mihomo Studio 已在 ${mode} 模式下启动 (PID: ${pid}$(studio_port_label "$pid"))"
         echo "日志文件: ${LOG_FILE}"
     else
         echo "启动失败，请检查日志: ${LOG_FILE}" >&2
@@ -144,7 +161,7 @@ case "${1:-}" in
         ;;
     status)
         if is_running; then
-            echo "Mihomo Studio 运行中 (PID: $studio_pid, 端口: ${PORT:-9099})"
+            echo "Mihomo Studio 运行中 (PID: $studio_pid$(studio_port_label "$studio_pid"))"
         else
             echo "Mihomo Studio 未运行"
         fi
