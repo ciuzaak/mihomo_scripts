@@ -81,8 +81,12 @@ start_server() {
         return 1
     fi
     if is_running; then
-        echo "Mihomo Studio 已在运行中 (PID: $studio_pid)"
-        exit 0
+        if grep -Fzxq -- "OPS_MODE=$mode" "/proc/$studio_pid/environ" 2>/dev/null; then
+            echo "Mihomo Studio 已在 $mode 模式运行 (PID: $studio_pid)，未重新加载环境变量"
+            return
+        fi
+        echo "Studio 正在运行，模式不同或无法确认。请先执行 ./studio.sh stop，再启动 $mode 模式。" >&2
+        return 1
     fi
 
     if [[ ! -f "${SCRIPT_DIR}/server/dist/index.js" || ! -f "${SCRIPT_DIR}/web/dist/index.html" ]]; then

@@ -111,6 +111,34 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Hot Reload').click();
   await page.locator('html[data-mode="rule"]').waitFor();
   await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('new-exit', { exact: true }).waitFor();
+  // Hold one member of the refresh after /configs has returned the old mode.
+  let unblock;
+  const held = new Promise((resolve) => { unblock = resolve; });
+  await page.route('**/api/ops/status', async (route) => {
+    await held;
+    await route.continue();
+  }, { times: 1 });
+  const oldConfig = page.waitForResponse((r) => r.url().endsWith('/mihomo/configs'));
+  await page.getByTitle('Refresh all state').click();
+  await oldConfig;
+  await page.route('**/mihomo/configs', (route) => {
+    mode = route.request().postDataJSON().mode;
+    return route.fulfill({ status: 204 });
+  }, { times: 1 });
+  await button('Direct').click();
+  await page.locator('html[data-mode="direct"]').waitFor();
+  unblock();
+  await page.getByText('State synced', { exact: true }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-mode'), 'direct');
+  for (const body of ['<!doctype html><p>Login</p>', '{}', '{"proxies":{"Proxy":null}}']) {
+    await page.route('**/mihomo/proxies', (route) => route.fulfill({ status: 200, body }), { times: 1 });
+    await page.getByTitle('Refresh all state').click();
+    await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
+    await page.getByText(/Refresh incomplete/).first().waitFor();
+    assert.equal(await page.locator('aside').count(), 1);
+  }
+  await page.getByTitle('Refresh all state').click();
+  await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
   await nav('Rules');
   await page.getByText('RULE-SET', { exact: true }).waitFor();
   await button('Simulate').click();
@@ -136,6 +164,18 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   for (const client of ws.clients) client.frame?.(5);
   await page.getByText('conn-5.invalid:80').waitFor();
   await zeroRates();
+  await page.getByText('conn-5.invalid:80').click();
+  const disconnectButton = button('Close Connection');
+  await disconnectButton.waitFor();
+  for (const client of ws.clients) client.frame?.(7);
+  await page.getByText('56.0 KB / 28.0 KB', { exact: true }).waitFor();
+  for (const client of ws.clients) if (client.endpoint === '/connections') {
+    client.send(JSON.stringify({ downloadTotal: 0, uploadTotal: 0, connections: [] }));
+  }
+  await disconnectButton.waitFor({ state: 'hidden' });
+  const detailTitle = page.getByText('Connection Details', { exact: true });
+  await detailTitle.waitFor();
+  await detailTitle.locator('..').getByRole('button').click();
   await nav('Logs');
   await page.getByText('log-1', { exact: true }).waitFor();
   disconnect('/logs');
@@ -271,7 +311,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByText('Upgrade available: v2.0.0', { exact: true }).waitFor();
   await page.route('**/api/ops/status', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
   await page.getByTitle('Refresh all state').click();
-  await page.getByText(/Refresh incomplete/).waitFor();
+  await page.getByText(/Refresh incomplete/).first().waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem('mihomo-studio-token')), null);
   assert.ok(!urls.some((url) => /[?&]token=/.test(url)));
   await page.route('**/api/ops/status', (route) => route.fulfill({ status: 401, json: { authRequired: true } }));

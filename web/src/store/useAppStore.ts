@@ -154,8 +154,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   proxyMode: 'rule',
   setProxyMode: (proxyMode) => {
+    modeRevision++;
     document.documentElement.setAttribute('data-mode', proxyMode);
-    set({ proxyMode });
+    set(({ mihomoConfig }) => ({ proxyMode, mihomoConfig: mihomoConfig && { ...mihomoConfig, mode: proxyMode } }));
   },
 
   proxies: {},
@@ -212,8 +213,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 // All reload entry points refresh the same snapshot. An older request must
 // never replace a newer one or repopulate state after the session has ended.
 let generation = 0;
+let modeRevision = 0;
+let proxyRevision = 0;
+
+export async function refreshProxies() {
+  const id = ++proxyRevision;
+  const { authStatus } = useAppStore.getState();
+  const response = await mihomoApi.proxies();
+  const state = useAppStore.getState();
+  if (id === proxyRevision && state.authStatus === authStatus) state.setProxies(response.proxies);
+}
+
 export async function refreshDashboard() {
   const id = ++generation;
+  const modeAtStart = modeRevision;
+  const proxyAtStart = ++proxyRevision;
   const { authStatus } = useAppStore.getState();
   const [ver, cfg, prx, ops] = await Promise.allSettled([
     mihomoApi.version(), mihomoApi.configs(), mihomoApi.proxies(), opsApi.status(),
@@ -221,8 +235,12 @@ export async function refreshDashboard() {
   const state = useAppStore.getState();
   if (id !== generation || state.authStatus !== authStatus) return false;
   state.setMihomoVersion(ver.status === 'fulfilled' ? ver.value : null);
-  state.setMihomoConfig(cfg.status === 'fulfilled' ? cfg.value : null);
-  state.setProxies(prx.status === 'fulfilled' ? prx.value.proxies : {});
+  if (modeAtStart === modeRevision) {
+    state.setMihomoConfig(cfg.status === 'fulfilled' ? cfg.value : null);
+  } else if (cfg.status === 'fulfilled') {
+    state.setMihomoConfig({ ...cfg.value, mode: state.proxyMode });
+  }
+  if (proxyAtStart === proxyRevision) state.setProxies(prx.status === 'fulfilled' ? prx.value.proxies : {});
   state.setProcessStatus(ops.status === 'fulfilled' ? ops.value : null);
   return [ver, cfg, prx, ops].every((r) => r.status === 'fulfilled');
 }

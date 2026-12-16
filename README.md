@@ -39,9 +39,10 @@ chmod +x studio.sh
 ```
 
 ### 3. 正式切换为生产模式
-确认体验无误后，指定环境变量启动生产模式：
+先停止沙箱面板，再指定环境变量启动生产面板。切换模式或更改端口和密钥时，都需要先停止原面板。此操作只停止 Studio。
 
 ```bash
+./studio.sh stop
 export MIHOMO_DIR="/root/mihomo"
 export MIHOMO_API_URL="http://127.0.0.1:9090"
 export MIHOMO_LINK="https://..."         # 可选：自动导入默认订阅

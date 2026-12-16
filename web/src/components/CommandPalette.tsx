@@ -20,7 +20,7 @@ import { mihomoApi, opsApi } from '../lib/api';
 import { getLatestDelay, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { setThemeWithRipple } from '../lib/theme';
-import { refreshDashboard, useAppStore } from '../store/useAppStore';
+import { refreshDashboard, refreshProxies, useAppStore } from '../store/useAppStore';
 import type { NavView } from '../types/mihomo';
 import { ProxyAvatar } from './ProxyAvatar';
 
@@ -40,7 +40,6 @@ export const CommandPalette: React.FC = () => {
     setView,
     setThemePreference,
     proxies,
-    setProxies,
     setProxyMode,
     pushToast,
   } = useAppStore();
@@ -215,8 +214,7 @@ export const CommandPalette: React.FC = () => {
             setCommandPaletteOpen(false);
             try {
               await mihomoApi.selectProxy(primaryGroup.name, nodeName);
-              const refreshed = await mihomoApi.proxies();
-              setProxies(refreshed.proxies);
+              await refreshProxies();
               pushToast({
                 kind: 'success',
                 title: t('proxies.switched', { group: primaryGroup.name, node: nodeName }),
@@ -234,7 +232,7 @@ export const CommandPalette: React.FC = () => {
     }
 
     return list;
-  }, [proxies, lang, pushToast, setCommandPaletteOpen, setLang, setProxies, setProxyMode, setThemePreference, setView]);
+  }, [proxies, lang, pushToast, setCommandPaletteOpen, setLang, setProxyMode, setThemePreference, setView]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

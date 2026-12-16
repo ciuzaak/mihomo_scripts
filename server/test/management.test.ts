@@ -74,6 +74,13 @@ test('studio.sh refuses stale PID, mismatched start time and PID 0, then manages
       await run('start-sandbox');
       assert.match(await fs.readFile(pidfile, 'utf8'), /^\d+ [0-9a-f-]+:\d+\n$/);
       assert.match(await run('status'), /运行中/);
+      const running = await fs.readFile(pidfile, 'utf8');
+      assert.match(await run('start-sandbox'), /sandbox/);
+      await assert.rejects(run('start-prod'), /studio.sh stop/);
+      assert.equal(await fs.readFile(pidfile, 'utf8'), running);
+      await run('stop');
+      await run('start-prod');
+      await assert.rejects(run('start-sandbox'), /studio.sh stop/);
       await run('stop');
       assert.match(await run('status'), /未运行/);
     } finally {

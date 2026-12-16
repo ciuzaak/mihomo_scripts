@@ -31,7 +31,9 @@ export const ConnectionsView: React.FC = () => {
   const [search, setSearch] = useState('');
   const [networkFilter, setNetworkFilter] = useState<'all' | 'tcp' | 'udp'>('all');
   const [sortField, setSortField] = useState<SortField>('downloadSpeed');
-  const [selectedConn, setSelectedConn] = useState<ConnectionItem | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedActive = selectedId ? activeConns.find((c) => c.id === selectedId) : undefined;
+  const selectedConn = selectedActive ?? (selectedId ? closedConns.find((c) => c.id === selectedId) : undefined);
   const [showStats, setShowStats] = useState(false);
   const [breakdownMode, setBreakdownMode] = useState<BreakdownMode>('host');
 
@@ -148,7 +150,7 @@ export const ConnectionsView: React.FC = () => {
     try {
       await mihomoApi.closeConnection(id);
       pushToast({ kind: 'success', title: t('conn.closedOne') });
-      if (selectedConn?.id === id) setSelectedConn(null);
+      if (selectedConn?.id === id) setSelectedId(null);
     } catch (err) {
       pushToast({
         kind: 'warning',
@@ -162,7 +164,7 @@ export const ConnectionsView: React.FC = () => {
     try {
       await mihomoApi.closeAllConnections();
       pushToast({ kind: 'success', title: t('conn.closedAll') });
-      setSelectedConn(null);
+      setSelectedId(null);
     } catch (err) {
       pushToast({
         kind: 'warning',
@@ -375,7 +377,7 @@ export const ConnectionsView: React.FC = () => {
                 return (
                   <div
                     key={conn.id}
-                    onClick={() => setSelectedConn(conn)}
+                    onClick={() => setSelectedId(conn.id)}
                     style={{
                       position: 'absolute',
                       top: 0,
@@ -460,7 +462,7 @@ export const ConnectionsView: React.FC = () => {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setSelectedConn(null)}
+            onClick={() => setSelectedId(null)}
             className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-xs flex justify-end"
           >
             <motion.div
@@ -475,7 +477,7 @@ export const ConnectionsView: React.FC = () => {
                 <h3 className="font-display font-bold text-base">{t('conn.detailTitle')}</h3>
                 <button
                   type="button"
-                  onClick={() => setSelectedConn(null)}
+                  onClick={() => setSelectedId(null)}
                   className="p-1.5 rounded-lg hover:bg-[var(--bg-subtle)] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -534,7 +536,7 @@ export const ConnectionsView: React.FC = () => {
                 ))}
               </div>
 
-              {tab === 'active' && (
+              {selectedActive && !offline && !paused && (
                 <button
                   type="button"
                   onClick={(e) => void handleCloseOne(e, selectedConn.id)}

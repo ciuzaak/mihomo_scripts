@@ -21,7 +21,7 @@ import {
   stripLeadingEmoji,
 } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { useAppStore } from '../store/useAppStore';
+import { refreshProxies, useAppStore } from '../store/useAppStore';
 import type { ProxyProvider } from '../types/mihomo';
 
 type SortKey = 'default' | 'delay-asc' | 'delay-desc' | 'name';
@@ -31,7 +31,6 @@ const GROUP_TYPES = new Set(['Selector', 'URLTest', 'Fallback', 'LoadBalance', '
 export const ProxiesView: React.FC = () => {
   const {
     proxies,
-    setProxies,
     favorites,
     toggleFavorite,
     delayTestUrl,
@@ -55,11 +54,10 @@ export const ProxiesView: React.FC = () => {
 
   const loadProxiesAndProviders = async () => {
     try {
-      const [pRes, provRes] = await Promise.all([
-        mihomoApi.proxies(),
+      const [, provRes] = await Promise.all([
+        refreshProxies(),
         mihomoApi.proxyProviders().catch(() => ({ providers: {} })),
       ]);
-      setProxies(pRes.proxies);
       setProviders(
         Object.values(provRes.providers).filter((p) => p.vehicleType !== 'Compatible'),
       );
@@ -161,8 +159,7 @@ export const ProxiesView: React.FC = () => {
     }
     try {
       await mihomoApi.selectProxy(activeGroup.name, nodeName);
-      const refreshed = await mihomoApi.proxies();
-      setProxies(refreshed.proxies);
+      await refreshProxies();
       pushToast({
         kind: 'success',
         title: t('proxies.switched', { group: activeGroup.name, node: nodeName }),
@@ -208,8 +205,7 @@ export const ProxiesView: React.FC = () => {
         title: t('proxies.raceDone', { group: activeGroup.name }),
         detail: t('proxies.raceDetail', { alive: aliveCount, total: (activeGroup.all || []).length }),
       });
-      const refreshed = await mihomoApi.proxies();
-      setProxies(refreshed.proxies);
+      await refreshProxies();
     } catch (err) {
       pushToast({
         kind: 'error',

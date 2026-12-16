@@ -60,6 +60,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   const text = await res.text();
+  if (res.ok && /^\s*</.test(text)) throw new ApiError('API 返回了网页，请检查上游地址及登录状态', 502);
   let data: unknown = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -159,7 +160,16 @@ export const mihomoApi = {
   configs: () => request<MihomoConfig>('/mihomo/configs'),
   patchConfigs: (patch: Partial<MihomoConfig>) =>
     request<void>('/mihomo/configs', { method: 'PATCH', body: JSON.stringify(patch) }),
-  proxies: () => request<ProxiesResponse>('/mihomo/proxies'),
+  proxies: async () => {
+    const result = await request<ProxiesResponse>('/mihomo/proxies');
+    const nodes = result?.proxies;
+    if (!nodes || typeof nodes !== 'object' || Array.isArray(nodes) ||
+        Object.values(nodes).some((p) => !p || typeof p.name !== 'string' || typeof p.type !== 'string' ||
+          (p.all != null && (!Array.isArray(p.all) || p.all.some((n) => typeof n !== 'string'))))) {
+      throw new ApiError('代理列表格式错误', 502);
+    }
+    return result;
+  },
   selectProxy: (group: string, name: string) =>
     request<void>(`/mihomo/proxies/${encodeURIComponent(group)}`, {
       method: 'PUT',
