@@ -301,10 +301,10 @@ export async function refreshDashboard() {
   state.setMihomoVersion(ver.status === 'fulfilled' ? ver.value : null);
   if (modeAtStart === modeRevision) {
     state.setMihomoConfig(cfg.status === 'fulfilled' ? cfg.value : null);
-  } else if (cfg.status === 'fulfilled') {
+  } else if (!state.modeStale && cfg.status === 'fulfilled') {
     state.setMihomoConfig({ ...cfg.value, mode: state.proxyMode });
   }
   if (proxyAtStart === proxyRevision) state.setProxies(prx.status === 'fulfilled' ? prx.value.proxies : {});
   useAppStore.setState({ dashboardRevision: state.dashboardRevision + 1 });
-  return [ver, cfg, prx, ops].every((r) => r.status === 'fulfilled');
+  return !useAppStore.getState().modeStale && [ver, cfg, prx, ops].every((r) => r.status === 'fulfilled');
 }

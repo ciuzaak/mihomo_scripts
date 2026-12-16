@@ -9,14 +9,19 @@ import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { WebSocketServer } from 'ws';
 
-test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 150000 }, async (t) => {
+test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 240000 }, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-browser-'));
   let mode = 'direct';
   let exit = 'test-node';
   let fallback = 'Proxy';
+  let currentProvider = 'provider-before';
   const upstream = http.createServer((req, res) => {
     if (req.url === '/subscription') return res.end('mode: global\n');
     res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/providers/proxies') return res.end(JSON.stringify({
+      providers: { current: { name: currentProvider, vehicleType: 'HTTP', proxies: [] } },
+    }));
+    if (req.url.startsWith('/proxies/switch-target/delay?')) return res.end(JSON.stringify({ delay: 157 }));
     if (req.url === '/rules') return res.end(JSON.stringify({ rules: [
       { type: 'DomainSuffix', payload: 'static.invalid', proxy: 'DIRECT' },
       { type: 'RULE-SET', payload: 'external', proxy: 'DIRECT' },
@@ -162,8 +167,16 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
     await page.keyboard.press('Control+k');
     const input = page.getByPlaceholder(/Search pages/);
     await input.fill(query);
+    await page.getByRole('button').filter({ hasText: query }).last().waitFor();
     await input.press('Enter');
     await input.waitFor({ state: 'hidden' });
+  };
+  const reloadCommand = async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/api/ops/reload') && r.request().method() === 'POST'),
+      command('Hot-reload config.yaml'),
+    ]);
+    assert.ok(response.ok(), 'reload returned ' + response.status());
   };
   // Delay the first acknowledgment after the kernel has applied Global.
   const writes = [];
@@ -192,6 +205,24 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Rule').click();
   await page.locator('html[data-mode="rule"]').waitFor();
   await page.unroute('**/mihomo/configs', patchMode);
+  // A 200 response carrying arbitrary JSON must not confirm a PATCH.
+  let releaseStatus;
+  const pauseStatus = new Promise((resolve) => { releaseStatus = resolve; });
+  await page.route('**/api/ops/status', async (route) => {
+    await pauseStatus;
+    await route.continue();
+  }, { times: 1 });
+  const initialRead = page.waitForResponse((r) => r.url().endsWith('/mihomo/configs'));
+  await page.getByTitle('Refresh all state').click();
+  await initialRead;
+  await page.route('**/mihomo/configs', (route) => route.fulfill({ status: 200, json: {} }), { times: 1 });
+  await button('Direct').click();
+  await page.getByText('Mode unknown', { exact: true }).waitFor();
+  releaseStatus();
+  await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
+  assert.equal(await page.getByText('Mode unknown', { exact: true }).isVisible(), true);
+  await page.getByTitle('Refresh all state').click();
+  await page.getByText('Mode unknown', { exact: true }).waitFor({ state: 'hidden' });
   await page.route('**/mihomo/proxies/Proxy', (route) => {
     assert.equal(route.request().method(), 'PUT');
     exit = route.request().postDataJSON().name;
@@ -204,6 +235,16 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   assert.equal(exit, 'switch-target');
   await page.getByTitle('Refresh all state').click();
   await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('switch-target').waitFor();
+  await nav('Proxies');
+  await button('Providers (1)').click();
+  await page.getByText('provider-before', { exact: true }).waitFor();
+  await page.getByTitle('Click to ping node').first().click();
+  await page.getByText('157 ms', { exact: true }).first().waitFor();
+  currentProvider = 'provider-after';
+  await reloadCommand();
+  await page.getByText('provider-after', { exact: true }).waitFor();
+  assert.equal(await page.getByText('157 ms', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('provider-before', { exact: true }).count(), 0);
   await nav('Rules');
   await page.getByText('RULE-SET', { exact: true }).waitFor();
   await button('Simulate').click();
@@ -219,7 +260,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByText('www.static.invalid', { exact: true }).waitFor();
   assert.equal(await page.getByText(/Earlier rules/).count(), 0);
   fallback = 'new-policy';
-  await command('Hot-reload config.yaml');
+  await reloadCommand();
   await page.getByText('new-policy', { exact: true }).first().waitFor();
   assert.equal(await page.getByText(/Resolved Exit Chain/).count(), 0);
   await page.getByPlaceholder(/e.g. github.com/).fill('fresh.invalid');

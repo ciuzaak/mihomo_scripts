@@ -40,7 +40,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+async function request<T>(url: string, init?: RequestInit, expectedStatus?: number): Promise<T> {
   const headers = new Headers(init?.headers || {});
   if (instanceId && !url.startsWith('/api/auth/')) {
     headers.set('X-Studio-Instance', instanceId);
@@ -55,6 +55,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     credentials: 'include',
   });
 
+  if (res.ok && expectedStatus && res.status !== expectedStatus) {
+    await res.body?.cancel().catch(() => {});
+    throw new ApiError(`内核未确认操作 (HTTP ${res.status})`, 502);
+  }
   if (res.status === 204) {
     return undefined as T;
   }
@@ -165,7 +169,7 @@ export const mihomoApi = {
     return cfg;
   },
   patchConfigs: (patch: Partial<MihomoConfig>) =>
-    request<void>('/mihomo/configs', { method: 'PATCH', body: JSON.stringify(patch) }),
+    request<void>('/mihomo/configs', { method: 'PATCH', body: JSON.stringify(patch) }, 204),
   proxies: async () => {
     const result = await request<ProxiesResponse>('/mihomo/proxies');
     const nodes = result?.proxies;
@@ -183,7 +187,7 @@ export const mihomoApi = {
     request<void>(`/mihomo/proxies/${encodeURIComponent(group)}`, {
       method: 'PUT',
       body: JSON.stringify({ name }),
-    }),
+    }, 204),
   testProxyDelay: (name: string, url = 'https://www.gstatic.com/generate_204', timeout = 5000) =>
     request<{ delay: number }>(
       `/mihomo/proxies/${encodeURIComponent(name)}/delay?url=${encodeURIComponent(url)}&timeout=${timeout}`,

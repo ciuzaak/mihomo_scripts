@@ -132,6 +132,7 @@ export function registerMihomoProxy(app: FastifyInstance): void {
     try {
       const res = await fetch(upstreamUrl, {
         method,
+        redirect: isMutating ? 'error' : 'follow',
         headers,
         body,
         signal: controller.signal,

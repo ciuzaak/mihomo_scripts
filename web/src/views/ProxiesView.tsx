@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Check,
@@ -21,7 +21,7 @@ import {
   stripLeadingEmoji,
 } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { refreshProxies, selectAndVerifyProxy, useAppStore } from '../store/useAppStore';
+import { refreshDashboard, refreshProxies, selectAndVerifyProxy, useAppStore } from '../store/useAppStore';
 import type { ProxyProvider } from '../types/mihomo';
 
 type SortKey = 'default' | 'delay-asc' | 'delay-desc' | 'name';
@@ -31,6 +31,7 @@ const GROUP_TYPES = new Set(['Selector', 'URLTest', 'Fallback', 'LoadBalance', '
 export const ProxiesView: React.FC = () => {
   const {
     proxies,
+    dashboardRevision,
     favorites,
     toggleFavorite,
     delayTestUrl,
@@ -52,27 +53,31 @@ export const ProxiesView: React.FC = () => {
   const [showUrlEdit, setShowUrlEdit] = useState(false);
   const [urlDraft, setUrlDraft] = useState(delayTestUrl);
 
-  const loadProxiesAndProviders = async () => {
-    try {
-      const [, provRes] = await Promise.all([
-        refreshProxies(),
-        mihomoApi.proxyProviders().catch(() => ({ providers: {} })),
-      ]);
-      setProviders(
-        Object.values(provRes.providers).filter((p) => p.vehicleType !== 'Compatible'),
-      );
-    } catch (err) {
-      pushToast({
-        kind: 'error',
-        title: t('proxies.fetchFailed'),
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    }
-  };
+  useEffect(() => {
+    void refreshProxies().catch((err) => {
+      pushToast({ kind: 'error', title: t('proxies.fetchFailed'), detail: String(err) });
+    });
+  }, []);
 
   useEffect(() => {
-    void loadProxiesAndProviders();
-  }, []);
+    let active = true;
+    setProviders([]);
+    mihomoApi.proxyProviders().then((response) => {
+      if (!active) return;
+      setProviders(Object.values(response.providers || {}).filter((p) =>
+        p && p.vehicleType !== 'Compatible' && typeof p.name === 'string' && Array.isArray(p.proxies)));
+    }).catch(() => { if (active) setProviders([]); });
+    return () => { active = false; };
+  }, [dashboardRevision]);
+
+  // A node name can be reused for a different server after a subscription update.
+  const delayRevision = useRef(0);
+  useEffect(() => {
+    delayRevision.current++;
+    setDelays({});
+    setTestingNode(null);
+    setRacingGroup(false);
+  }, [dashboardRevision, delayTestUrl]);
 
   const groups = useMemo(() => {
     const all = Object.values(proxies).filter(
@@ -92,8 +97,8 @@ export const ProxiesView: React.FC = () => {
   }, [proxies]);
 
   useEffect(() => {
-    if (groups.length > 0 && (!activeGroupName || !proxies[activeGroupName])) {
-      setActiveGroupName(groups[0].name);
+    if (!groups.some((group) => group.name === activeGroupName)) {
+      setActiveGroupName(groups[0]?.name ?? '');
     }
   }, [groups, activeGroupName, proxies]);
 
@@ -174,22 +179,25 @@ export const ProxiesView: React.FC = () => {
 
   const handleTestSingle = async (e: React.MouseEvent, nodeName: string) => {
     e.stopPropagation();
+    const revision = delayRevision.current;
     setTestingNode(nodeName);
     try {
       const res = await mihomoApi.testProxyDelay(nodeName, delayTestUrl);
-      setDelays((prev) => ({ ...prev, [nodeName]: res.delay }));
+      if (revision === delayRevision.current) setDelays((prev) => ({ ...prev, [nodeName]: res.delay }));
     } catch {
-      setDelays((prev) => ({ ...prev, [nodeName]: 0 }));
+      if (revision === delayRevision.current) setDelays((prev) => ({ ...prev, [nodeName]: 0 }));
     } finally {
-      setTestingNode(null);
+      if (revision === delayRevision.current) setTestingNode((node) => node === nodeName ? null : node);
     }
   };
 
   const handleGroupRace = async () => {
     if (!activeGroup || racingGroup) return;
+    const revision = delayRevision.current;
     setRacingGroup(true);
     try {
       const res = await mihomoApi.testGroupDelay(activeGroup.name, delayTestUrl);
+      if (revision !== delayRevision.current) return;
       const next: Record<string, number> = {};
       for (const name of activeGroup.all || []) {
         next[name] = res[name] ?? 0;
@@ -212,7 +220,7 @@ export const ProxiesView: React.FC = () => {
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setRacingGroup(false);
+      if (revision === delayRevision.current) setRacingGroup(false);
     }
   };
 
@@ -220,7 +228,7 @@ export const ProxiesView: React.FC = () => {
     try {
       await mihomoApi.updateProxyProvider(name);
       pushToast({ kind: 'success', title: t('proxies.providerUpdated', { name }) });
-      void loadProxiesAndProviders();
+      await refreshDashboard();
     } catch (err) {
       pushToast({
         kind: 'warning',
