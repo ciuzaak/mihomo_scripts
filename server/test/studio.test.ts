@@ -136,6 +136,9 @@ test('REST and WebSocket proxy preserve the configured upstream path prefix', as
   });
   assert.equal((await app.inject('/mihomo/version?token=unused&x=1')).statusCode, 200);
   assert.deepEqual(paths, [config.mihomoApiUrl + '/version?x=1']);
+  const snapshot = await app.inject('/mihomo/connections');
+  assert.equal(snapshot.statusCode, 200);
+  assert.equal(paths.at(-1), config.mihomoApiUrl + '/connections');
   upstream.once('connection', (socket, req) => socket.send(req.url!));
   const client = new WebSocket(origin.replace('http:', 'ws:') + '/mihomo/logs?level=info&token=unused', { origin });
   try {

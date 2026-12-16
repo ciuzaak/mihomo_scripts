@@ -22,10 +22,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { HoldToConfirm } from '../components/HoldToConfirm';
-import { mihomoApi, opsApi, type FlagChanges, type RuntimeSettings } from '../lib/api';
+import { opsApi, type FlagChanges, type RuntimeSettings } from '../lib/api';
 import { formatBytes, formatDuration, formatExpireDays, formatRelativeTime } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { useAppStore } from '../store/useAppStore';
+import { refreshDashboard, useAppStore } from '../store/useAppStore';
 import type {
   ConfigBackup,
   OpsSubscription,
@@ -127,12 +127,16 @@ const YamlEditor: React.FC<{
   );
 };
 
-export const ServerOpsView: React.FC = () => {
+type ConfigMeta = { original: string; digest: string; size: number; mtime: string | null };
+export type EditorDraft = { text: string; meta: ConfigMeta; saveOnly: boolean };
+
+// The parent owns the in-memory draft while other views are mounted. Never
+// store YAML (which can include credentials) in localStorage or sessionStorage.
+export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null> }> = ({ draft }) => {
   const {
     processStatus,
     setProcessStatus,
     authStatus,
-    setMihomoConfig,
     resolvedTheme,
     pushToast,
   } = useAppStore();
@@ -171,11 +175,15 @@ export const ServerOpsView: React.FC = () => {
     };
   }, []);
 
-  const [saveOnly, setSaveOnly] = useState(false);
+  const [saveOnly, setSaveOnly] = useState(draft.current?.saveOnly ?? false);
   const reloadMode = saveOnly ? 'none' : 'hot';
-  const [configText, setConfigText] = useState('');
-  const [configMeta, setConfigMeta] = useState<{ original: string; digest: string; size: number; mtime: string | null } | null>(null);
+  const [configText, setConfigText] = useState(draft.current?.text ?? '');
+  const [configMeta, setConfigMeta] = useState<ConfigMeta | null>(draft.current?.meta ?? null);
   const dirty = configMeta !== null && configText !== configMeta.original;
+  useEffect(() => {
+    draft.current = dirty && configMeta ? { text: configText, meta: configMeta, saveOnly } : null;
+  }, [draft, dirty, configText, configMeta, saveOnly]);
+
   const [loadingConfig, setLoadingConfig] = useState(false);
   const editorLocked = loadingConfig || busy !== null;
   const [editorDiff, setEditorDiff] = useState<{ backup?: { name: string; digest: string }; patch: string; added: number; removed: number } | null>(null);
@@ -219,10 +227,18 @@ export const ServerOpsView: React.FC = () => {
     void refreshStatus();
   }, []);
 
+  const pendingEditorLoad = useRef(false);
   useEffect(() => {
     if (tab === 'subscriptions') void loadSubscriptions();
-    if (tab === 'editor' && !dirty && !editorLocked) void loadConfigAndBackups();
+    pendingEditorLoad.current = tab === 'editor';
   }, [tab]);
+
+  useEffect(() => {
+    if (!pendingEditorLoad.current || busy !== null) return;
+    pendingEditorLoad.current = false;
+    if (!dirty && !loadingConfig) void loadConfigAndBackups();
+    else if (dirty) void opsApi.backups().then((b) => setBackups(b.backups)).catch(() => {});
+  }, [tab, busy]);
 
   useEffect(() => {
     if (tab !== 'service' || busy) return;
@@ -242,9 +258,10 @@ export const ServerOpsView: React.FC = () => {
     try {
       const msg = await fn();
       pushToast({ kind: 'success', title: msg });
-      await refreshStatus();
-      if (authStatus?.opsMode === 'production') {
-        await mihomoApi.configs().then(setMihomoConfig).catch(() => {});
+      if (authStatus?.opsMode === 'production' || key === 'reload') {
+        await refreshDashboard();
+      } else {
+        await refreshStatus();
       }
     } catch (err) {
       pushToast({
@@ -314,7 +331,7 @@ export const ServerOpsView: React.FC = () => {
       }
       if (ev.stage === 'done') {
         pushToast({ kind: 'success', title: t('ops.updateDone'), detail: ev.message });
-        void refreshStatus();
+        void refreshDashboard();
       } else if (ev.stage === 'error') {
         pushToast({ kind: 'error', title: t('ops.updateFail'), detail: ev.message });
       }

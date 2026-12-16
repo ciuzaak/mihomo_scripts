@@ -11,6 +11,8 @@ import { WebSocketServer } from 'ws';
 
 test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 90000 }, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-browser-'));
+  let mode = 'direct';
+  let exit = 'test-node';
   const upstream = http.createServer((req, res) => {
     if (req.url === '/subscription') return res.end('mode: global\n');
     res.setHeader('Content-Type', 'application/json');
@@ -19,8 +21,8 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
       { type: 'RULE-SET', payload: 'external', proxy: 'DIRECT' },
       { type: 'MATCH', payload: '', proxy: 'Proxy' },
     ] }));
-    res.end(JSON.stringify({ proxies: { Proxy: { type: 'Selector', name: 'Proxy', now: 'test-node' } },
-      mode: 'direct', version: 'test' }));
+    res.end(JSON.stringify({ proxies: { Proxy: { type: 'Selector', name: 'Proxy', now: exit } },
+      mode, version: 'test' }));
   });
   const ws = new WebSocketServer({ server: upstream });
   let generation = 0;
@@ -104,6 +106,11 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByText('8.0 KB/s', { exact: true }).first().waitFor({ state: 'hidden' });
   await down.waitFor({ state: 'hidden' });
   await page.getByText('8.0 KB/s', { exact: true }).first().waitFor();
+  mode = 'rule';
+  exit = 'new-exit';
+  await button('Hot Reload').click();
+  await page.locator('html[data-mode="rule"]').waitFor();
+  await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('new-exit', { exact: true }).waitFor();
   await nav('Rules');
   await page.getByText('RULE-SET', { exact: true }).waitFor();
   await button('Simulate').click();
@@ -174,7 +181,16 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Restore subscription defaults').click();
   await flagState('LAN', false);
   assert.equal(await fs.readFile(path.join(dir, 'config.yaml'), 'utf8'), 'mode: global\n');
+  await button('Subscriptions').click();
+  let finishPreview;
+  const blockedPreview = new Promise((resolve) => { finishPreview = resolve; });
+  await page.route('**/api/ops/subscriptions/preview', async (route) => {
+    await blockedPreview;
+    await route.continue();
+  }, { times: 1 });
+  await button('Preview Diff').click();
   await button('YAML & Backups').click();
+  finishPreview();
   const editor = page.locator('.cm-content');
   await editor.getByText('global', { exact: false }).first().waitFor();
   const saveOnly = page.getByRole('checkbox', { name: /Save to disk/ });
@@ -185,6 +201,12 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Service & Runtime').click();
   await button('YAML & Backups').click();
   assert.match(await editor.innerText(), /direct/);
+  await nav('Logs');
+  await page.getByText('log-2', { exact: true }).waitFor();
+  await nav('Server Ops');
+  await button('YAML & Backups').click();
+  assert.match(await editor.innerText(), /direct/);
+  assert.equal(await page.getByRole('checkbox', { name: /Save to disk/ }).isChecked(), true);
   const configFile = path.join(dir, 'config.yaml');
   await fs.writeFile(configFile, 'mode: rule\n');
   const conflict = page.waitForResponse((res) => res.url().endsWith('/api/ops/config') && res.request().method() === 'PUT');

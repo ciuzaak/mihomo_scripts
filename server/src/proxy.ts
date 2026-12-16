@@ -53,57 +53,55 @@ function getUpstreamHeaders(reqHeaders?: Record<string, string | string[] | unde
 export function registerMihomoProxy(app: FastifyInstance): void {
   const wsPaths = ['/mihomo/traffic', '/mihomo/memory', '/mihomo/connections', '/mihomo/logs'];
 
-  for (const wsPath of wsPaths) {
-    app.get(wsPath, { websocket: true }, (socket, req) => {
-      const upstreamUrl = buildUpstreamUrl(req.url, true);
-      const upstream = new WebSocket(upstreamUrl, {
-        headers: getUpstreamHeaders(),
-      });
-
-      upstream.on('open', () => {
-        // Connected to Mihomo WS
-      });
-
-      upstream.on('message', (data, isBinary) => {
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(isBinary ? data : data.toString());
-        }
-      });
-
-      upstream.on('error', (err) => {
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ __proxyError: err.message }));
-          socket.close(1011, 'Upstream error');
-        }
-      });
-
-      upstream.on('close', (code, reason) => {
-        if (socket.readyState === WebSocket.OPEN) {
-          // 1005/1006 describe missing/abnormal closes locally and cannot go on the wire.
-          if (code === 1005) socket.close();
-          else if ((code >= 1000 && code <= 1014 && code !== 1004 && code !== 1006) ||
-                   (code >= 3000 && code <= 4999)) socket.close(code, reason);
-          else socket.close(1011, 'Upstream disconnected');
-        }
-      });
-
-      socket.on('message', (msg) => {
-        if (upstream.readyState === WebSocket.OPEN) {
-          upstream.send(msg);
-        }
-      });
-
-      socket.on('close', () => {
-        if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) {
-          upstream.close();
-        }
-      });
-
-      socket.on('error', () => {
-        upstream.terminate();
-      });
+  const handleWebSocket = (socket: WebSocket, req: FastifyRequest) => {
+    const upstreamUrl = buildUpstreamUrl(req.url, true);
+    const upstream = new WebSocket(upstreamUrl, {
+      headers: getUpstreamHeaders(),
     });
-  }
+
+    upstream.on('open', () => {
+      // Connected to Mihomo WS
+    });
+
+    upstream.on('message', (data, isBinary) => {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(isBinary ? data : data.toString());
+      }
+    });
+
+    upstream.on('error', (err) => {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ __proxyError: err.message }));
+        socket.close(1011, 'Upstream error');
+      }
+    });
+
+    upstream.on('close', (code, reason) => {
+      if (socket.readyState === WebSocket.OPEN) {
+        // 1005/1006 describe missing/abnormal closes locally and cannot go on the wire.
+        if (code === 1005) socket.close();
+        else if ((code >= 1000 && code <= 1014 && code !== 1004 && code !== 1006) ||
+                 (code >= 3000 && code <= 4999)) socket.close(code, reason);
+        else socket.close(1011, 'Upstream disconnected');
+      }
+    });
+
+    socket.on('message', (msg) => {
+      if (upstream.readyState === WebSocket.OPEN) {
+        upstream.send(msg);
+      }
+    });
+
+    socket.on('close', () => {
+      if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) {
+        upstream.close();
+      }
+    });
+
+    socket.on('error', () => {
+      upstream.terminate();
+    });
+  };
 
   // Transparent HTTP proxy for all Mihomo REST endpoints
   const handleHttpProxy = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -148,6 +146,10 @@ export function registerMihomoProxy(app: FastifyInstance): void {
       if (res.status === 204) {
         return reply.send();
       }
+      // For ordinary HTTP clients the live endpoints can stream indefinitely.
+      if (res.body && wsPaths.includes(req.url.split('?')[0])) {
+        return reply.send(res.body);
+      }
       const text = await res.text();
       return reply.send(text);
     } catch (err) {
@@ -159,6 +161,9 @@ export function registerMihomoProxy(app: FastifyInstance): void {
     }
   };
 
+  for (const url of wsPaths) {
+    app.route({ method: 'GET', url, handler: handleHttpProxy, wsHandler: handleWebSocket });
+  }
   app.all('/mihomo', handleHttpProxy);
   app.all('/mihomo/*', handleHttpProxy);
 }

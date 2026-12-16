@@ -18,7 +18,7 @@ import { TrafficTopology } from '../components/TrafficTopology';
 import { mihomoApi, opsApi } from '../lib/api';
 import { formatBytes, formatDuration, formatSpeed, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { useAppStore } from '../store/useAppStore';
+import { refreshDashboard, useAppStore } from '../store/useAppStore';
 
 const SmoothTrafficChart: React.FC = () => {
   const { trafficHistory } = useAppStore();
@@ -390,6 +390,7 @@ export const OverviewView: React.FC = () => {
               onClick={() =>
                 runQuickAction('reload', async () => {
                   const res = await opsApi.reload();
+                  await refreshDashboard();
                   return res.message;
                 })
               }

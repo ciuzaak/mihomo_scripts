@@ -6,17 +6,17 @@ import { CommandPalette } from './components/CommandPalette';
 import { FloatingDock } from './components/FloatingDock';
 import { ModePill } from './components/ModePill';
 import { ToastStack } from './components/ToastStack';
-import { authApi, bindInstance, connectWs, mihomoApi, opsApi } from './lib/api';
+import { authApi, bindInstance, connectWs } from './lib/api';
 import { useI18n, type MessageKey } from './lib/i18n';
 import { applyThemeImmediate, subscribeSystemTheme } from './lib/theme';
-import { useAppStore } from './store/useAppStore';
+import { refreshDashboard, useAppStore } from './store/useAppStore';
 import type { ConnectionsPayload, NavView } from './types/mihomo';
 import { ConnectionsView } from './views/ConnectionsView';
 import { LogsView } from './views/LogsView';
 import { OverviewView } from './views/OverviewView';
 import { ProxiesView } from './views/ProxiesView';
 import { RulesView } from './views/RulesView';
-import { ServerOpsView } from './views/ServerOpsView';
+import { ServerOpsView, type EditorDraft } from './views/ServerOpsView';
 
 const VIEW_TITLE_KEYS: Record<NavView, { title: MessageKey; subtitle: MessageKey }> = {
   overview: { title: 'view.overview.title', subtitle: 'view.overview.subtitle' },
@@ -34,10 +34,6 @@ export const App: React.FC = () => {
     setResolvedTheme,
     authStatus,
     setAuthStatus,
-    setMihomoVersion,
-    setMihomoConfig,
-    setProxies,
-    setProcessStatus,
     pushTraffic,
     setMemoryInuse,
     setConnSummary,
@@ -50,6 +46,7 @@ export const App: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [metricsOffline, setMetricsOffline] = useState(false);
   const latestRefresh = useRef(0);
+  const draft = useRef<EditorDraft | null>(null);
 
   // Sync light / dark / system theme & subscribe to OS color scheme changes
   useEffect(() => {
@@ -66,6 +63,7 @@ export const App: React.FC = () => {
   const [sessionInvalid, setSessionInvalid] = useState(false);
   useEffect(() => {
     const invalidate = () => {
+      draft.current = null;
       setSessionInvalid(true);
       setAuthStatus(null);
     };
@@ -103,18 +101,7 @@ export const App: React.FC = () => {
     const id = ++latestRefresh.current;
     setRefreshing(true);
     try {
-      const [ver, cfg, prx, ops] = await Promise.allSettled([
-        mihomoApi.version(),
-        mihomoApi.configs(),
-        mihomoApi.proxies(),
-        opsApi.status(),
-      ]);
-      if (id !== latestRefresh.current) return false;
-      setMihomoVersion(ver.status === 'fulfilled' ? ver.value : null);
-      setMihomoConfig(cfg.status === 'fulfilled' ? cfg.value : null);
-      setProxies(prx.status === 'fulfilled' ? prx.value.proxies : {});
-      setProcessStatus(ops.status === 'fulfilled' ? ops.value : null);
-      return [ver, cfg, prx, ops].every((r) => r.status === 'fulfilled');
+      return await refreshDashboard();
     } finally {
       if (id === latestRefresh.current) setRefreshing(false);
     }
@@ -258,7 +245,7 @@ export const App: React.FC = () => {
             {view === 'connections' && <ConnectionsView />}
             {view === 'rules' && <RulesView />}
             {view === 'logs' && <LogsView />}
-            {view === 'ops' && <ServerOpsView />}
+            {view === 'ops' && <ServerOpsView draft={draft} />}
           </motion.div>
         </AnimatePresence>
       </main>

@@ -20,7 +20,7 @@ import { mihomoApi, opsApi } from '../lib/api';
 import { getLatestDelay, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { setThemeWithRipple } from '../lib/theme';
-import { useAppStore } from '../store/useAppStore';
+import { refreshDashboard, useAppStore } from '../store/useAppStore';
 import type { NavView } from '../types/mihomo';
 import { ProxyAvatar } from './ProxyAvatar';
 
@@ -145,6 +145,7 @@ export const CommandPalette: React.FC = () => {
           setCommandPaletteOpen(false);
           try {
             const res = await opsApi.reload();
+            await refreshDashboard();
             pushToast({ kind: 'success', title: res.message });
           } catch (err) {
             pushToast({ kind: 'error', title: t('ops.opFailed'), detail: err instanceof Error ? err.message : String(err) });

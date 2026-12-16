@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { mihomoApi, opsApi } from '../lib/api';
 import {
   getInitialThemePreference,
   resolveTheme,
@@ -207,3 +208,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) })),
 }));
+
+// All reload entry points refresh the same snapshot. An older request must
+// never replace a newer one or repopulate state after the session has ended.
+let generation = 0;
+export async function refreshDashboard() {
+  const id = ++generation;
+  const { authStatus } = useAppStore.getState();
+  const [ver, cfg, prx, ops] = await Promise.allSettled([
+    mihomoApi.version(), mihomoApi.configs(), mihomoApi.proxies(), opsApi.status(),
+  ]);
+  const state = useAppStore.getState();
+  if (id !== generation || state.authStatus !== authStatus) return false;
+  state.setMihomoVersion(ver.status === 'fulfilled' ? ver.value : null);
+  state.setMihomoConfig(cfg.status === 'fulfilled' ? cfg.value : null);
+  state.setProxies(prx.status === 'fulfilled' ? prx.value.proxies : {});
+  state.setProcessStatus(ops.status === 'fulfilled' ? ops.value : null);
+  return [ver, cfg, prx, ops].every((r) => r.status === 'fulfilled');
+}
