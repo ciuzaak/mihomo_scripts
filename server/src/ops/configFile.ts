@@ -3,8 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import yaml from 'js-yaml';
 import { createTwoFilesPatch } from 'diff';
-import { config, getBackupsDir } from '../config.js';
+import { config, getBackupsDir, getStudioDataDir } from '../config.js';
 import { preflightReplacement, hotReloadConfig, restartMihomo, stopMihomo, testKernelConfig } from './process.js';
+import {
+  flagStatus, planFlagChange, preferencesPath, prepareLiveChange, withOverrides,
+  type Preferences,
+} from './runtimeFlags.js';
 
 export interface ConfigValidation {
   valid: boolean;
@@ -140,9 +144,24 @@ export async function computeConfigDiff(
   };
 }
 
+export async function updateRuntimeFlags(changes: unknown) {
+  const current = await readCurrentConfig();
+  const { content, prefs, live } = await planFlagChange(current.content, changes);
+  if (Object.keys(live).length) {
+    await saveConfigContent(content, { prefs, live, backupLabel: 'flags', expected: current.content });
+  }
+  return flagStatus(content);
+}
+
 export async function saveConfigContent(
   content: string,
-  options?: { reloadMode?: 'none' | 'hot' | 'restart'; backupLabel?: string },
+  options?: {
+    reloadMode?: 'none' | 'hot' | 'restart';
+    backupLabel?: string;
+    prefs?: Preferences;
+    live?: Preferences['overrides'];
+    expected?: string;
+  },
 ): Promise<{
   saved: boolean;
   backupName: string | null;
@@ -154,27 +173,47 @@ export async function saveConfigContent(
     throw new Error(`YAML 校验失败: ${validation.error}`);
   }
 
+  if (!options?.prefs) {
+    const effective = await withOverrides(content);
+    if (effective !== content && options?.backupLabel === 'editor') {
+      throw new Error('配置中有已固定的开关，请先在「持久化内核设置」恢复对应默认值');
+    }
+    content = effective;
+  }
   const mode = options?.reloadMode ?? 'none';
   if (!['hot', 'restart', 'none'].includes(mode)) throw new Error('无效的重载方式');
   const cfgPath = getConfigPath();
   const dir = await fs.mkdtemp(`${cfgPath}.tmp-`);
   const candidate = path.join(dir, 'candidate.yaml');
   const previous = path.join(dir, 'previous.yaml');
+  const stagedFlags = path.join(dir, 'flags.json');
   try {
+    if (options?.prefs) {
+      await fs.mkdir(getStudioDataDir(), { recursive: true, mode: 0o700 });
+      await fs.writeFile(stagedFlags, JSON.stringify(options.prefs, null, 2) + '\n', { mode: 0o600 });
+    }
     await fs.writeFile(candidate, content, { mode: 0o600 });
     await testKernelConfig(path.join(config.mihomoDir, 'mihomo'), candidate);
     const wasRunning = mode === 'restart' && await preflightReplacement();
+    const live = options?.live ? await prepareLiveChange(options.live) : null;
+    if (options?.expected !== undefined && (await readCurrentConfig()).content !== options.expected) {
+      throw new Error('保存前配置已变化，请刷新后重试');
+    }
     const backupName = await createConfigBackup(previous, options?.backupLabel || 'edit');
     await fs.rename(candidate, cfgPath);
     try {
       let reloadMessage: string | undefined;
+      if (live) await live.apply();
       if (mode === 'hot') reloadMessage = (await hotReloadConfig()).message;
       if (mode === 'restart') reloadMessage = (await restartMihomo({ replacement: 'apply' })).message;
+      // Keep the old preferences until both the config and the kernel are ready.
+      if (options?.prefs) await fs.rename(stagedFlags, preferencesPath());
       return { saved: true, backupName, validation, reloadMessage };
     } catch (err) {
       try {
         if (backupName) await fs.rename(previous, cfgPath);
         else await fs.unlink(cfgPath);
+        if (live) await live.rollback();
         if (mode === 'restart') {
           if (wasRunning) await restartMihomo({ replacement: 'recover' });
           else await stopMihomo();

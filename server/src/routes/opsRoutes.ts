@@ -12,6 +12,7 @@ import {
   restoreConfigBackup,
   saveConfigContent,
   validateYamlContent,
+  updateRuntimeFlags,
 } from '../ops/configFile.js';
 import {
   flushCacheFiles,
@@ -30,6 +31,7 @@ import {
   listSubscriptions,
   previewSubscriptionUpdate,
 } from '../ops/subscription.js';
+import { flagStatus, withOverrides } from '../ops/runtimeFlags.js';
 import { checkLatestRelease, rollbackKernelBinary, runKernelUpdate, type UpdateProgressEvent } from '../ops/updater.js';
 
 export function registerOpsRoutes(app: FastifyInstance): void {
@@ -137,6 +139,22 @@ export function registerOpsRoutes(app: FastifyInstance): void {
     });
   });
 
+  app.get('/api/ops/runtime-flags', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return flagStatus((await readCurrentConfig()).content);
+  });
+
+  app.patch('/api/ops/runtime-flags', exclusive(async (req, reply) => {
+    if (config.opsMode === 'production' && config.readOnlyProxy) {
+      return reply.code(403).send({ error: '只读模式下无法修改开关', readOnlyBlocked: true });
+    }
+    try {
+      return await updateRuntimeFlags(req.body);
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+    }
+  }));
+
   // Config YAML editor, validation, diff & backups
   app.get('/api/ops/config', async () => {
     return readCurrentConfig();
@@ -178,7 +196,7 @@ export function registerOpsRoutes(app: FastifyInstance): void {
     const { name } = req.params as { name: string };
     try {
       const content = await readBackupContent(name);
-      return await computeConfigDiff(content, name);
+      return await computeConfigDiff(await withOverrides(content), name);
     } catch (err) {
       return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
     }

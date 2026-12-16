@@ -56,6 +56,15 @@ export PORT=9099
 
 远程使用建议通过 SSH 隧道或 HTTPS 反向代理访问。反向代理需保留浏览器的 Host（含非默认端口），支持 WebSocket 升级，并关闭 SSE 缓冲。浏览器通过同源 HttpOnly Cookie 访问，脚本可使用 Authorization Bearer 请求头。URL 中的 token 不再用于鉴权。
 
+### 持久化内核设置
+
+在「进程与运行参数」中切换 `allow-lan`、`ipv6`、`unified-delay` 或 `tcp-concurrent`，保存成功后该项会标为「已固定」。Studio 会把选择写入 `config.yaml`，并在下次预览和应用订阅时保留它。未固定的开关继续跟随订阅。面板启动和查看设置时不会改写配置。
+
+- 点某一项的「恢复默认」或「全部恢复订阅默认」即可取消固定，采用最近一次成功应用的订阅值。升级后首次更新订阅前，以首次修改前的配置为准。订阅缺少某项时，恢复会移除该字段，交由 Mihomo 使用内核默认值。
+- 生产模式需要可写且能访问内核 API。切换统一延迟会热重载整个配置，其余开关通过内核 API 即时应用。关闭允许局域网连接可能使 Docker 映射的代理端口无法访问。
+- `$MIHOMO_DIR/.mihomo-studio/runtime-flags.json` 只记录这四项的默认值和已固定值。持久化容器数据时请保留该目录和 `config.yaml`。存在此文件时，`sub_mhm.sh` 使用同一套合并逻辑，须在运行脚本的环境中提供 Node.js 和已构建的服务端。
+- `GET /api/ops/runtime-flags` 返回当前配置、默认值和固定项。向同一路径发送 `PATCH`，用布尔值固定开关，用 `null` 取消固定。例如 `{"ipv6":null}` 只恢复 IPv6。
+
 ### 运维接口变更
 
 - 提交升级使用 `POST /api/ops/update`，请求体为 `{}` 或含 `version` 的 JSON。收到 202 后，用返回的 `id` 订阅 `GET /api/ops/update/stream?id=...`。进度仅保留当前或最后一次任务，断开连接不会取消任务。运维操作冲突时返回 409。
@@ -71,6 +80,8 @@ export PORT=9099
 npm test
 npm run typecheck
 npm run build
+# 在 Linux 上可选用真实内核副本验证重启、订阅更新和恢复，测试仅使用临时目录和本地测试订阅
+MIHOMO_TEST_BINARY=/path/to/mihomo npm test
 # 运行构建产物的浏览器回归，默认使用本机 Chrome，可指定 Chromium 或 Edge 的可执行文件
 BROWSER_PATH=/usr/bin/chromium npm run test:browser
 ```

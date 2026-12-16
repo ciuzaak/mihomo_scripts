@@ -22,7 +22,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { HoldToConfirm } from '../components/HoldToConfirm';
-import { mihomoApi, opsApi } from '../lib/api';
+import { mihomoApi, opsApi, type FlagChanges, type RuntimeSettings } from '../lib/api';
 import { formatBytes, formatDuration, formatExpireDays, formatRelativeTime } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
@@ -131,7 +131,7 @@ export const ServerOpsView: React.FC = () => {
   const {
     processStatus,
     setProcessStatus,
-    mihomoConfig,
+    authStatus,
     setMihomoConfig,
     resolvedTheme,
     pushToast,
@@ -140,6 +140,12 @@ export const ServerOpsView: React.FC = () => {
 
   const [tab, setTab] = useState<OpsTab>('service');
   const [busy, setBusy] = useState<string | null>(null);
+
+  const [settings, setSettings] = useState<RuntimeSettings | null>(null);
+  const [settingsError, setSettingsError] = useState(false);
+  const [settingsRetry, setSettingsRetry] = useState(0);
+  const readOnly = authStatus?.opsMode === 'production' && authStatus.readOnlyProxy;
+  const pinned = Object.keys(settings?.overrides ?? {});
 
   const [subs, setSubs] = useState<OpsSubscription[]>([]);
   const [newSubName, setNewSubName] = useState('');
@@ -209,6 +215,18 @@ export const ServerOpsView: React.FC = () => {
     if (tab === 'editor') void loadConfigAndBackups();
   }, [tab]);
 
+  useEffect(() => {
+    if (tab !== 'service' || busy) return;
+    let active = true;
+    setSettingsError(false);
+    opsApi.runtimeFlags().then((state) => {
+      if (active) setSettings(state);
+    }).catch(() => {
+      if (active) setSettingsError(true);
+    });
+    return () => { active = false; };
+  }, [tab, busy, settingsRetry]);
+
   const runOp = async (key: string, fn: () => Promise<string>) => {
     if (busy) return;
     setBusy(key);
@@ -216,6 +234,9 @@ export const ServerOpsView: React.FC = () => {
       const msg = await fn();
       pushToast({ kind: 'success', title: msg });
       await refreshStatus();
+      if (authStatus?.opsMode === 'production') {
+        await mihomoApi.configs().then(setMihomoConfig).catch(() => {});
+      }
     } catch (err) {
       pushToast({
         kind: 'error',
@@ -227,23 +248,12 @@ export const ServerOpsView: React.FC = () => {
     }
   };
 
-  const toggleRuntimeFlag = async (
-    key: 'allow-lan' | 'ipv6' | 'unified-delay' | 'tcp-concurrent',
-    value: boolean,
-  ) => {
-    try {
-      await mihomoApi.patchConfigs({ [key]: value });
-      const fresh = await mihomoApi.configs();
-      setMihomoConfig(fresh);
-      pushToast({ kind: 'success', title: t('ops.flagUpdated', { key, val: String(value) }) });
-    } catch (err) {
-      pushToast({
-        kind: 'warning',
-        title: t('ops.flagFailed'),
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    }
-  };
+  const saveFlags = (changes: FlagChanges) => runOp('flags', async () => {
+    const state = await opsApi.saveRuntimeFlags(changes);
+    setSettings(state);
+    setSubPreview(null);
+    return t(Object.values(changes).every((v) => v === null) ? 'ops.flagsReset' : 'ops.flagsSaved');
+  });
 
   const handleAddSub = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -495,41 +505,80 @@ export const ServerOpsView: React.FC = () => {
           </div>
 
           <div className="bento-card p-5 space-y-4">
-            <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display font-bold text-sm">{t('ops.runtimeTitle')}</h3>
-              <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">{t('ops.runtimeSub')}</p>
-            </div>
-
-            <div className="space-y-2.5">
-              {(
-                [
-                  ['allow-lan', t('ops.flagAllowLan'), Boolean(mihomoConfig?.['allow-lan'])],
-                  ['ipv6', t('ops.flagIpv6'), Boolean(mihomoConfig?.ipv6)],
-                  ['unified-delay', t('ops.flagUnifiedDelay'), Boolean(mihomoConfig?.['unified-delay'])],
-                  ['tcp-concurrent', t('ops.flagTcpConcurrent'), Boolean(mihomoConfig?.['tcp-concurrent'])],
-                ] as const
-              ).map(([key, label, checked]) => (
-                <div
-                  key={key}
-                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)]"
+              {pinned.length > 0 && !settingsError && (
+                <button
+                  type="button"
+                  disabled={busy !== null || readOnly}
+                  className="flex items-center gap-1 text-xs font-medium text-indigo-500 hover:underline cursor-pointer disabled:opacity-50"
+                  onClick={() => void saveFlags(Object.fromEntries(pinned.map((key) => [key, null])))}
                 >
-                  <span className="text-xs font-medium text-[var(--text-primary)]">{label}</span>
-                  <button
-                    type="button"
-                    onClick={() => void toggleRuntimeFlag(key, !checked)}
-                    className={`w-10 h-5.5 rounded-full p-0.5 transition-colors cursor-pointer ${
-                      checked ? 'bg-indigo-500' : 'bg-slate-400/40'
-                    }`}
-                  >
-                    <div
-                      className={`w-4.5 h-4.5 rounded-full bg-white shadow transition-transform ${
-                        checked ? 'translate-x-4.5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-              ))}
+                  <RotateCcw className="w-3 h-3" /> {t('ops.resetAllFlags')}
+                </button>
+              )}
             </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {t(readOnly ? 'ops.flagsReadonly' : 'ops.runtimeSub')}
+            </p>
+            {settingsError ? (
+              <p role="alert" className="text-xs text-rose-500">
+                {t('ops.flagsLoadingFailed')}{' '}
+                <button type="button" className="underline" onClick={() => setSettingsRetry((n) => n + 1)}>
+                  {t('dock.refresh')}
+                </button>
+              </p>
+            ) : !settings ? (
+              <p className="text-xs text-[var(--text-muted)]">{t('dock.loading')}</p>
+            ) : (
+              <div className="space-y-2.5">
+                {([
+                  ['allow-lan', t('ops.flagAllowLan')],
+                  ['ipv6', t('ops.flagIpv6')],
+                  ['unified-delay', t('ops.flagUnifiedDelay')],
+                  ['tcp-concurrent', t('ops.flagTcpConcurrent')],
+                ] as const).map(([key, label]) => {
+                  const checked = settings.values[key];
+                  const fixed = settings.overrides[key] !== undefined;
+                  return (
+                    <div key={key} className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)]">
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-medium text-[var(--text-primary)]">{label}</div>
+                        <div className="mt-1 text-[11px] text-[var(--text-muted)] flex flex-wrap items-center gap-x-2">
+                          {fixed && <span className="font-medium text-indigo-500">{t('ops.pinned')}</span>}
+                          {t(settings.defaults[key] ? 'ops.defaultOn' : 'ops.defaultOff')}
+                          {fixed && (
+                            <button
+                              type="button"
+                              aria-label={`${t('ops.resetFlag')} ${key}`}
+                              disabled={busy !== null || readOnly}
+                              className="text-indigo-500 hover:underline cursor-pointer disabled:opacity-50"
+                              onClick={() => void saveFlags({ [key]: null })}
+                            >
+                              {t('ops.resetFlag')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label={label}
+                        aria-checked={checked}
+                        disabled={busy !== null || readOnly}
+                        onClick={() => void saveFlags({ [key]: !checked })}
+                        className={`shrink-0 w-10 h-5.5 rounded-full p-0.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                          checked ? 'bg-indigo-500' : 'bg-slate-400/40'
+                        }`}
+                      >
+                        <div className={`w-4.5 h-4.5 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-4.5' : 'translate-x-0'}`} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">{t('ops.flagsHint')}</p>
           </div>
         </div>
       )}
@@ -681,6 +730,9 @@ export const ServerOpsView: React.FC = () => {
                   {t('ops.collapse')}
                 </button>
               </div>
+              {pinned.length > 0 && subPreview.valid && (
+                <p className="text-xs text-indigo-500">{t('ops.flagsPreview')} · {pinned.join(', ')}</p>
+              )}
               <DiffViewer
                 title={t('ops.diffTitle')}
                 patch={subPreview.patch}

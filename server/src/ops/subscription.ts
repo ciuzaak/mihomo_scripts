@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { planSubscription, type Preferences } from './runtimeFlags.js';
 import { config, getStudioDataDir } from '../config.js';
 import {
   computeConfigDiff,
@@ -207,9 +208,9 @@ async function resolveSubscriptionTarget(idOrUrl: { id?: string; url?: string })
 
 const previewKey = crypto.randomBytes(32);
 
-function digestOf(id: string | undefined, url: string, current: string, content: string) {
+function digestOf(id: string | undefined, url: string, current: string, content: string, prefs?: Preferences) {
   return crypto.createHmac('sha256', previewKey)
-    .update(JSON.stringify([id, url, current, content])).digest('hex');
+    .update(JSON.stringify([id, url, current, content, prefs])).digest('hex');
 }
 
 export async function previewSubscriptionUpdate(target: { id?: string; url?: string }): Promise<{
@@ -223,7 +224,9 @@ export async function previewSubscriptionUpdate(target: { id?: string; url?: str
   const { content, userInfo } = await fetchSubscriptionContent(url);
   const validation = validateYamlContent(content);
   const current = (await readCurrentConfig()).content;
-  const diff = await computeConfigDiff(content, 'subscription-preview.yaml', current);
+  const plan = validation.valid ? await planSubscription(content) : null;
+  const effective = plan?.content ?? content;
+  const diff = await computeConfigDiff(effective, 'subscription-preview.yaml', current);
 
   if (item && userInfo) {
     item.userInfo = userInfo;
@@ -234,8 +237,8 @@ export async function previewSubscriptionUpdate(target: { id?: string; url?: str
     validation,
     userInfo,
     diff,
-    digest: digestOf(item?.id, url, current, content),
-    size: Buffer.byteLength(content, 'utf8'),
+    digest: digestOf(item?.id, url, current, content, plan?.prefs),
+    size: Buffer.byteLength(effective, 'utf8'),
   };
 }
 
@@ -255,11 +258,12 @@ export async function applySubscriptionUpdate(
   try {
     const { content, userInfo } = await fetchSubscriptionContent(url);
     const current = (await readCurrentConfig()).content;
-    if (digestOf(item?.id, url, current, content) !== target.digest) {
+    const plan = await planSubscription(content);
+    if (digestOf(item?.id, url, current, content, plan.prefs) !== target.digest) {
       throw new Error('订阅源、订阅内容或本地配置已变化，请重新预览');
     }
-    const result = await saveConfigContent(content, {
-      reloadMode,
+    const result = await saveConfigContent(plan.content, {
+      prefs: plan.prefs, expected: current, reloadMode,
       backupLabel: 'sub',
     });
 

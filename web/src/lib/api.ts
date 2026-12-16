@@ -193,8 +193,19 @@ export const mihomoApi = {
   updateGeo: () => request<void>('/mihomo/configs/geo', { method: 'POST' }),
 };
 
+export type RuntimeFlag = 'allow-lan' | 'ipv6' | 'unified-delay' | 'tcp-concurrent';
+export type FlagChanges = Partial<Record<RuntimeFlag, boolean | null>>;
+export interface RuntimeSettings {
+  values: Record<RuntimeFlag, boolean>;
+  defaults: Record<RuntimeFlag, boolean>;
+  overrides: Partial<Record<RuntimeFlag, boolean>>;
+}
+
 // Host Ops API
 export const opsApi = {
+  runtimeFlags: () => request<RuntimeSettings>('/api/ops/runtime-flags'),
+  saveRuntimeFlags: (changes: FlagChanges) =>
+    request<RuntimeSettings>('/api/ops/runtime-flags', { method: 'PATCH', body: JSON.stringify(changes) }),
   status: () => request<ProcessStatus>('/api/ops/status'),
   start: () => request<{ started: boolean; pid: number | null; message: string }>('/api/ops/start', { method: 'POST' }),
   stop: () => request<{ stopped: number[]; message: string }>('/api/ops/stop', { method: 'POST' }),
