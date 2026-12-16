@@ -65,7 +65,7 @@ test('native validation before replacement and recovery after hot or cold failur
   const applied: string[] = [];
   t.mock.method(globalThis, 'fetch', async () => {
     applied.push(await fs.readFile(file, 'utf8'));
-    return new Response('', { status: applied.length === 1 ? 400 : 200 });
+    return new Response(null, { status: applied.length === 1 ? 400 : 204 });
   });
   await assert.rejects(saveConfigContent('mode: hot-failure', { reloadMode: 'hot' }), /已恢复/);
   assert.deepEqual(applied, ['mode: hot-failure', original]);
@@ -73,6 +73,33 @@ test('native validation before replacement and recovery after hot or cold failur
   await assert.rejects(saveConfigContent('mode: late-failure', { reloadMode: 'restart' }), /已恢复/);
   assert.equal(await fs.readFile(file, 'utf8'), original);
   assert.equal((await findTargetMihomoPids()).length, 1);
+});
+
+test('an HTML login page or redirect is never a successful production reload', linux, async (t) => {
+  const { file, dir } = await setup(t);
+  const prefs = path.join(dir, '.mihomo-studio', 'runtime-flags.json');
+  await fs.mkdir(path.dirname(prefs));
+  const saved = '{"defaults":{"ipv6":true},"overrides":{}}';
+  await fs.writeFile(prefs, saved);
+  await fs.writeFile(file + '.bak', 'mode: direct');
+  const responses = [
+    new Response('<html>Login</html>', { headers: { 'content-type': 'text/html' } }),
+    Response.redirect('https://example.invalid/login', 303),
+  ];
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    assert.equal(init.redirect, 'error');
+    return ++calls % 2 === 1 ? responses.shift()! : new Response(null, { status: 204 });
+  });
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(saveConfigContent('mode: global', {
+      reloadMode: 'hot', prefs: { defaults: {}, overrides: {} },
+    }), /已恢复原配置/);
+    assert.equal(await fs.readFile(file, 'utf8'), original);
+    assert.equal(await fs.readFile(file + '.bak', 'utf8'), 'mode: direct');
+    assert.equal(await fs.readFile(prefs, 'utf8'), saved);
+  }
+  assert.equal(calls, 4);
 });
 
 test('a configured controller must become ready before start succeeds', linux, async (t) => {

@@ -41,6 +41,7 @@ const zh = {
 
   // Proxy Mode
   'mode.label': '代理模式',
+  'mode.unknown': '模式待确认',
   'mode.rule': '规则',
   'mode.global': '全局',
   'mode.direct': '直连',
@@ -392,6 +393,7 @@ const en: Record<MessageKey, string> = {
 
   // Proxy Mode
   'mode.label': 'Proxy Mode',
+  'mode.unknown': 'Mode unknown',
   'mode.rule': 'Rule',
   'mode.global': 'Global',
   'mode.direct': 'Direct',

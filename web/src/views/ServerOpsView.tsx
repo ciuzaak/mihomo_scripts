@@ -25,7 +25,7 @@ import { HoldToConfirm } from '../components/HoldToConfirm';
 import { opsApi, type FlagChanges, type RuntimeSettings } from '../lib/api';
 import { formatBytes, formatDuration, formatExpireDays, formatRelativeTime } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { refreshDashboard, useAppStore } from '../store/useAppStore';
+import { refreshDashboard, refreshProcessStatus, useAppStore } from '../store/useAppStore';
 import type {
   ConfigBackup,
   OpsSubscription,
@@ -135,7 +135,6 @@ export type EditorDraft = { text: string; meta: ConfigMeta; saveOnly: boolean };
 export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null> }> = ({ draft }) => {
   const {
     processStatus,
-    setProcessStatus,
     authStatus,
     resolvedTheme,
     pushToast,
@@ -191,8 +190,7 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
 
   const refreshStatus = async () => {
     try {
-      const s = await opsApi.status();
-      setProcessStatus(s);
+      await refreshProcessStatus();
     } catch {
       // ignore
     }

@@ -157,7 +157,13 @@ export const authApi = {
 // Mihomo Core API (via backend proxy)
 export const mihomoApi = {
   version: () => request<MihomoVersion>('/mihomo/version'),
-  configs: () => request<MihomoConfig>('/mihomo/configs'),
+  configs: async () => {
+    const cfg = await request<MihomoConfig>('/mihomo/configs');
+    if (typeof cfg?.mode !== 'string' || !/^(direct|rule|global)$/i.test(cfg.mode)) {
+      throw new ApiError('无法识别当前代理模式', 502);
+    }
+    return cfg;
+  },
   patchConfigs: (patch: Partial<MihomoConfig>) =>
     request<void>('/mihomo/configs', { method: 'PATCH', body: JSON.stringify(patch) }),
   proxies: async () => {
@@ -165,6 +171,9 @@ export const mihomoApi = {
     const nodes = result?.proxies;
     if (!nodes || typeof nodes !== 'object' || Array.isArray(nodes) ||
         Object.values(nodes).some((p) => !p || typeof p.name !== 'string' || typeof p.type !== 'string' ||
+          (p.now != null && typeof p.now !== 'string') ||
+          (p.icon != null && typeof p.icon !== 'string') ||
+          (p.history != null && (!Array.isArray(p.history) || p.history.some((h) => !Number.isFinite(h?.delay)))) ||
           (p.all != null && (!Array.isArray(p.all) || p.all.some((n) => typeof n !== 'string'))))) {
       throw new ApiError('代理列表格式错误', 502);
     }

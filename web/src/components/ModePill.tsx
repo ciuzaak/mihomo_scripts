@@ -33,12 +33,12 @@ const MODES: Array<{
 ];
 
 export const ModePill: React.FC = () => {
-  const { proxyMode, setProxyMode, pushToast } = useAppStore();
+  const { proxyMode, modeStale, setProxyMode, pushToast } = useAppStore();
   const { t } = useI18n();
   const [switching, setSwitching] = useState(false);
 
   const handleSelect = async (mode: ProxyMode) => {
-    if (mode === proxyMode || switching) return;
+    if ((!modeStale && mode === proxyMode) || switching) return;
     setSwitching(true);
     try {
       await mihomoApi.patchConfigs({ mode });
@@ -62,8 +62,9 @@ export const ModePill: React.FC = () => {
       role="radiogroup"
       aria-label={t('mode.label')}
     >
+      {modeStale && <span role="status" className="px-2 text-xs text-amber-600">{t('mode.unknown')}</span>}
       {MODES.map((m) => {
-        const active = proxyMode === m.id;
+        const active = !modeStale && proxyMode === m.id;
         return (
           <button
             key={m.id}

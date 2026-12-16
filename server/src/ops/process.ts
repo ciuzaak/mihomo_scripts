@@ -379,13 +379,16 @@ export async function hotReloadConfig(): Promise<{ ok: boolean; message: string 
   }
   const res = await fetch(`${config.mihomoApiUrl}/configs?force=true`, {
     method: 'PUT',
+    redirect: 'error',
     signal: AbortSignal.timeout(15000),
     headers,
     body: JSON.stringify({ path: path.join(config.mihomoDir, 'config.yaml') }),
   });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`热重载失败 (${res.status}): ${text}`);
+  // Mihomo acknowledges PUT /configs with 204. An upstream login page or
+  // redirect is not an acknowledgement, even when it reports HTTP 200.
+  if (res.status !== 204 || res.redirected) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`内核未确认热重载 (HTTP ${res.status})，请检查控制器地址及认证`);
   }
   return { ok: true, message: '已无中断热重载 config.yaml' };
 }

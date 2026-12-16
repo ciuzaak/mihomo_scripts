@@ -64,6 +64,7 @@ interface AppState {
   setMihomoConfig: (c: MihomoConfig | null) => void;
 
   proxyMode: ProxyMode;
+  modeStale: boolean;
   setProxyMode: (m: ProxyMode) => void;
 
   proxies: Record<string, ProxyNode>;
@@ -145,18 +146,23 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   mihomoConfig: null,
   setMihomoConfig: (mihomoConfig) => {
-    const rawMode = (mihomoConfig?.mode || 'rule').toLowerCase();
+    if (!mihomoConfig) {
+      set({ mihomoConfig: null, modeStale: true });
+      return;
+    }
+    const rawMode = mihomoConfig.mode.toLowerCase();
     const proxyMode: ProxyMode =
       rawMode === 'global' ? 'global' : rawMode === 'direct' ? 'direct' : 'rule';
     document.documentElement.setAttribute('data-mode', proxyMode);
-    set({ mihomoConfig, proxyMode });
+    set({ mihomoConfig, proxyMode, modeStale: false });
   },
 
   proxyMode: 'rule',
+  modeStale: true,
   setProxyMode: (proxyMode) => {
     modeRevision++;
     document.documentElement.setAttribute('data-mode', proxyMode);
-    set(({ mihomoConfig }) => ({ proxyMode, mihomoConfig: mihomoConfig && { ...mihomoConfig, mode: proxyMode } }));
+    set(({ mihomoConfig }) => ({ proxyMode, modeStale: false, mihomoConfig: mihomoConfig && { ...mihomoConfig, mode: proxyMode } }));
   },
 
   proxies: {},
@@ -215,6 +221,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 let generation = 0;
 let modeRevision = 0;
 let proxyRevision = 0;
+let processRevision = 0;
+
+export async function refreshProcessStatus() {
+  const id = ++processRevision;
+  const { authStatus } = useAppStore.getState();
+  try {
+    const status = await opsApi.status();
+    const state = useAppStore.getState();
+    if (id === processRevision && state.authStatus === authStatus) state.setProcessStatus(status);
+  } catch (error) {
+    const state = useAppStore.getState();
+    if (id === processRevision && state.authStatus === authStatus) state.setProcessStatus(null);
+    throw error;
+  }
+}
 
 export async function refreshProxies() {
   const id = ++proxyRevision;
@@ -230,7 +251,7 @@ export async function refreshDashboard() {
   const proxyAtStart = ++proxyRevision;
   const { authStatus } = useAppStore.getState();
   const [ver, cfg, prx, ops] = await Promise.allSettled([
-    mihomoApi.version(), mihomoApi.configs(), mihomoApi.proxies(), opsApi.status(),
+    mihomoApi.version(), mihomoApi.configs(), mihomoApi.proxies(), refreshProcessStatus(),
   ]);
   const state = useAppStore.getState();
   if (id !== generation || state.authStatus !== authStatus) return false;
@@ -241,6 +262,5 @@ export async function refreshDashboard() {
     state.setMihomoConfig({ ...cfg.value, mode: state.proxyMode });
   }
   if (proxyAtStart === proxyRevision) state.setProxies(prx.status === 'fulfilled' ? prx.value.proxies : {});
-  state.setProcessStatus(ops.status === 'fulfilled' ? ops.value : null);
   return [ver, cfg, prx, ops].every((r) => r.status === 'fulfilled');
 }

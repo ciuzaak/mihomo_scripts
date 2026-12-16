@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { WebSocketServer } from 'ws';
 
-test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 90000 }, async (t) => {
+test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 150000 }, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-browser-'));
   let mode = 'direct';
   let exit = 'test-node';
@@ -130,7 +130,21 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   unblock();
   await page.getByText('State synced', { exact: true }).waitFor();
   assert.equal(await page.locator('html').getAttribute('data-mode'), 'direct');
-  for (const body of ['<!doctype html><p>Login</p>', '{}', '{"proxies":{"Proxy":null}}']) {
+  await page.route('**/mihomo/configs', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await page.getByTitle('Refresh all state').click();
+  await page.getByText('Mode unknown', { exact: true }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-mode'), 'direct');
+  await page.route('**/mihomo/configs', (route) => {
+    assert.equal(route.request().method(), 'PATCH');
+    mode = route.request().postDataJSON().mode;
+    return route.fulfill({ status: 204 });
+  }, { times: 1 });
+  await button('Rule').click();
+  await page.locator('html[data-mode="rule"]').waitFor();
+  await page.getByText('Mode unknown', { exact: true }).waitFor({ state: 'hidden' });
+  for (const body of ['<!doctype html><p>Login</p>', '{}', '{"proxies":{"Proxy":null}}',
+    ...[{ now: [] }, { history: [null] }].map((extra) =>
+      JSON.stringify({ proxies: { Proxy: { type: 'Selector', name: 'Proxy', ...extra } } }))]) {
     await page.route('**/mihomo/proxies', (route) => route.fulfill({ status: 200, body }), { times: 1 });
     await page.getByTitle('Refresh all state').click();
     await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
@@ -144,9 +158,14 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Simulate').click();
   await page.getByText(/Earlier rules such as RULE-SET/).waitFor();
   await page.getByText(/Possible Exit Chain/).waitFor();
+  await page.locator('form select').selectOption('AAAA');
   await page.getByPlaceholder(/e.g. github.com/).fill('www.static.invalid');
+  await page.getByText('STEP 1 · DNS Resolution (A)', { exact: true }).waitFor();
+  await page.getByText('github.com', { exact: true }).first().waitFor();
   await button('Simulate').click();
   await page.getByText(/Resolved Exit Chain/).waitFor();
+  await page.getByText('STEP 1 · DNS Resolution (AAAA)', { exact: true }).waitFor();
+  await page.getByText('www.static.invalid', { exact: true }).waitFor();
   assert.equal(await page.getByText(/Earlier rules/).count(), 0);
   await nav('Connections');
   await page.getByText('conn-0.invalid:80').waitFor();
@@ -190,7 +209,16 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByText('split-测试', { exact: true }).waitFor();
   await fs.appendFile(logPath, 'new-line\n');
   await page.getByText('new-line', { exact: true }).waitFor();
+  let finishStale;
+  const delayed = new Promise((resolve) => { finishStale = resolve; });
+  const pending = page.waitForRequest((r) => r.url().endsWith('/api/ops/status'));
+  await page.route('**/api/ops/status', async (route) => {
+    await delayed;
+    await route.fulfill({ json: { opsMode: 'sandbox', mihomoDir: dir, version: 'v1.0.0',
+      running: true, pid: 123456789, cacheFiles: {} } });
+  }, { times: 1 });
   await nav('Server Ops');
+  await pending;
   const ipv6 = page.getByRole('switch', { name: /IPv6/ });
   const lan = page.getByRole('switch', { name: /LAN/ });
   const flagState = async (switchLabel, checked) => {
@@ -198,6 +226,13 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   };
   await ipv6.click();
   await flagState('IPv6', false);
+  await page.locator('button[role="switch"]:enabled').first().waitFor();
+  const stale = page.waitForResponse((r) => r.url().endsWith('/api/ops/status'));
+  finishStale();
+  await (await stale).finished();
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await button('Start Mihomo').isVisible(), true);
+  assert.equal(await page.getByText(/123456789/).count(), 0);
   await lan.click();
   await flagState('LAN', true);
   await page.reload();

@@ -62,6 +62,7 @@ export const RulesView: React.FC = () => {
   const [labLoading, setLabLoading] = useState(false);
   const [labResult, setLabResult] = useState<{
     domain: string;
+    qtype: typeof labQType;
     dns: DnsQueryResponse | null;
     dnsError?: string;
     matchedRule: RuleItem | null;
@@ -135,7 +136,7 @@ export const RulesView: React.FC = () => {
       }
     }
 
-    setLabResult({ domain: clean, dns, dnsError, matchedRule, unresolved, resolvedChain });
+    setLabResult({ domain: clean, qtype: labQType, dns, dnsError, matchedRule, unresolved, resolvedChain });
     setLabLoading(false);
   };
 
@@ -208,8 +209,9 @@ export const RulesView: React.FC = () => {
           >
             <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-1.5">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-500">
-                {t('rules.step1', { type: labQType })}
+                {t('rules.step1', { type: labResult.qtype })}
               </div>
+              <div className="break-all text-xs font-mono-num">{labResult.domain}</div>
               {labResult.dnsError ? (
                 <div className="text-xs text-rose-500">{labResult.dnsError}</div>
               ) : labResult.dns?.Answer && labResult.dns.Answer.length > 0 ? (

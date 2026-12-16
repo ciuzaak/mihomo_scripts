@@ -164,6 +164,7 @@ const SmoothTrafficChart: React.FC = () => {
 export const OverviewView: React.FC = () => {
   const {
     proxyMode,
+    modeStale,
     currentUp,
     currentDown,
     memoryInuse,
@@ -183,6 +184,7 @@ export const OverviewView: React.FC = () => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const { activeGroup, activeGroupIcon, activeNode, activeNodeIcon } = useMemo(() => {
+    if (modeStale) return { activeGroup: '--', activeGroupIcon: null, activeNode: '--', activeNodeIcon: null };
     if (proxyMode === 'direct') {
       return { activeGroup: 'DIRECT', activeGroupIcon: null, activeNode: 'DIRECT', activeNodeIcon: null };
     }
@@ -214,7 +216,7 @@ export const OverviewView: React.FC = () => {
       activeNode: cur,
       activeNodeIcon: proxies[cur]?.icon || null,
     };
-  }, [proxies, proxyMode]);
+  }, [modeStale, proxies, proxyMode]);
 
   const runQuickAction = async (key: string, fn: () => Promise<string>) => {
     if (busyAction) return;
