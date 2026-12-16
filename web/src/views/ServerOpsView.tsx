@@ -256,11 +256,6 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
     try {
       const msg = await fn();
       pushToast({ kind: 'success', title: msg });
-      if (authStatus?.opsMode === 'production' || key === 'reload') {
-        await refreshDashboard();
-      } else {
-        await refreshStatus();
-      }
     } catch (err) {
       pushToast({
         kind: 'error',
@@ -268,7 +263,14 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setBusy(null);
+      // A failed readiness probe may leave a running process, or recovery
+      // may have launched a different PID. Always reconcile the actual state.
+      try {
+        if (authStatus?.opsMode === 'production' || key === 'reload') await refreshDashboard();
+        else await refreshStatus();
+      } finally {
+        setBusy(null);
+      }
     }
   };
 
@@ -325,11 +327,10 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
       setUpdateProgress(ev);
       if (ev.stage === 'done' || ev.stage === 'error') {
         updateCleanupRef.current = null;
-        setBusy(null);
+        void refreshDashboard().finally(() => setBusy(null));
       }
       if (ev.stage === 'done') {
         pushToast({ kind: 'success', title: t('ops.updateDone'), detail: ev.message });
-        void refreshDashboard();
       } else if (ev.stage === 'error') {
         pushToast({ kind: 'error', title: t('ops.updateFail'), detail: ev.message });
       }
@@ -433,7 +434,7 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
                 />
                 {processStatus?.running
                   ? t('ops.running', { pid: processStatus.pid ?? '--' })
-                  : t('ops.stopped')}
+                  : t(processStatus ? 'ops.stopped' : 'ops.statusUnknown')}
               </span>
             </div>
 
@@ -451,7 +452,7 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
               <div className="p-3 rounded-xl bg-[var(--bg-subtle)]">
                 <div className="text-[10px] text-[var(--text-muted)]">{t('ops.rss')}</div>
                 <div className="font-mono-num font-bold mt-0.5">
-                  {formatBytes(processStatus?.rssBytes)}
+                  {processStatus?.rssBytes == null ? '--' : formatBytes(processStatus.rssBytes)}
                 </div>
               </div>
             </div>
@@ -481,7 +482,12 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
             )}
 
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              {!processStatus?.running && (
+              {!processStatus && (
+                <button type="button" className="text-xs text-indigo-500" onClick={() => void refreshStatus()}>
+                  {t('ops.refresh')}
+                </button>
+              )}
+              {processStatus?.running === false && (
                 <button
                   type="button"
                   disabled={busy !== null}
@@ -819,8 +825,8 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
             <div className="p-4 rounded-xl bg-[var(--bg-subtle)]">
               <div className="text-[11px] text-[var(--text-muted)]">{t('ops.status')}</div>
               <div className="text-sm font-semibold mt-1.5 flex items-center gap-1.5">
-                {releaseCheck ? (
-                  (processStatus?.version ?? releaseCheck.currentVersion) !== releaseCheck.latestVersion ? (
+                {releaseCheck && processStatus?.version && processStatus.version !== 'unknown' ? (
+                  processStatus.version !== releaseCheck.latestVersion ? (
                     <span className="text-amber-500">
                       {t('ops.canUpgrade', { ver: releaseCheck.latestVersion })}
                     </span>

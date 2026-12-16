@@ -133,6 +133,8 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.route('**/mihomo/configs', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
   await page.getByTitle('Refresh all state').click();
   await page.getByText('Mode unknown', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Direct Engine', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('Exit unknown', { exact: true }).count(), 2);
   assert.equal(await page.locator('html').getAttribute('data-mode'), 'direct');
   await page.route('**/mihomo/configs', (route) => {
     assert.equal(route.request().method(), 'PATCH');
@@ -150,6 +152,8 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
     await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
     await page.getByText(/Refresh incomplete/).first().waitFor();
     assert.equal(await page.locator('aside').count(), 1);
+    assert.equal(await page.getByText('Exit unknown', { exact: true }).count(), 2);
+    assert.equal(await page.getByText('DIRECT', { exact: true }).count(), 0);
   }
   await page.getByTitle('Refresh all state').click();
   await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
@@ -233,6 +237,22 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   assert.equal(await button('Start Mihomo').isVisible(), true);
   assert.equal(await page.getByText(/123456789/).count(), 0);
+  // A controller timeout can leave a newly launched kernel running.
+  await page.route('**/api/ops/start', (route) => route.fulfill({
+    status: 500, json: { error: 'Controller not ready' },
+  }), { times: 1 });
+  await page.route('**/api/ops/status', (route) => route.fulfill({
+    json: { opsMode: 'sandbox', mihomoDir: dir, version: 'v1.0.0', running: true, pid: 23456, cacheFiles: {} },
+  }), { times: 1 });
+  await button('Start Mihomo').click();
+  await page.getByText('Running (PID 23456)', { exact: true }).waitFor();
+  assert.equal(await button('Start Mihomo').count(), 0);
+  await page.route('**/api/ops/status', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await page.getByTitle('Refresh all state').click();
+  await page.getByText('Process status unknown', { exact: true }).waitFor();
+  assert.equal(await button('Start Mihomo').count(), 0);
+  await button('Refresh').click();
+  await button('Start Mihomo').waitFor();
   await lan.click();
   await flagState('LAN', true);
   await page.reload();

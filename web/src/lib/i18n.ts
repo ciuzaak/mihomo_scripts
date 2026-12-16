@@ -91,6 +91,7 @@ const zh = {
   'topo.rulesSniffer': '规则 & 嗅探',
   'topo.group': '策略分组',
   'topo.exit': '当前出口',
+  'topo.unknown': '出口待确认',
 
   // Overview
   'overview.heroTitle': '实时流量态势画布',
@@ -248,6 +249,7 @@ const zh = {
   'ops.procSub': '升级自 run_mhm.sh · 精准路径匹配 PID',
   'ops.running': '运行中 (PID {pid})',
   'ops.stopped': '未运行',
+  'ops.statusUnknown': '进程状态待确认',
   'ops.dirVersion': '目录内核版本',
   'ops.uptime': '进程运行时长',
   'ops.rss': 'RSS 内存',
@@ -443,6 +445,7 @@ const en: Record<MessageKey, string> = {
   'topo.rulesSniffer': 'Rules & Sniffer',
   'topo.group': 'Policy Group',
   'topo.exit': 'Active Exit',
+  'topo.unknown': 'Exit unknown',
 
   // Overview
   'overview.heroTitle': 'Live Packet Flow Canvas',
@@ -600,6 +603,7 @@ const en: Record<MessageKey, string> = {
   'ops.procSub': 'Upgraded from run_mhm.sh · Exact binary-path PID targeting',
   'ops.running': 'Running (PID {pid})',
   'ops.stopped': 'Stopped',
+  'ops.statusUnknown': 'Process status unknown',
   'ops.dirVersion': 'Binary Version',
   'ops.uptime': 'Process Uptime',
   'ops.rss': 'RSS Memory',

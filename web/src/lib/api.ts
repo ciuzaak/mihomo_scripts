@@ -225,7 +225,13 @@ export const opsApi = {
   runtimeFlags: () => request<RuntimeSettings>('/api/ops/runtime-flags'),
   saveRuntimeFlags: (changes: FlagChanges) =>
     request<RuntimeSettings>('/api/ops/runtime-flags', { method: 'PATCH', body: JSON.stringify(changes) }),
-  status: () => request<ProcessStatus>('/api/ops/status'),
+  status: async () => {
+    const status = await request<ProcessStatus>('/api/ops/status');
+    if (typeof status?.running !== 'boolean' || !status.cacheFiles || (status.running && !Number.isInteger(status.pid))) {
+      throw new ApiError('进程状态格式错误', 502);
+    }
+    return status;
+  },
   start: () => request<{ started: boolean; pid: number | null; message: string }>('/api/ops/start', { method: 'POST' }),
   stop: () => request<{ stopped: number[]; message: string }>('/api/ops/stop', { method: 'POST' }),
   restart: (flushCache = false) =>

@@ -184,7 +184,8 @@ export const OverviewView: React.FC = () => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const { activeGroup, activeGroupIcon, activeNode, activeNodeIcon } = useMemo(() => {
-    if (modeStale) return { activeGroup: '--', activeGroupIcon: null, activeNode: '--', activeNodeIcon: null };
+    const unknown = { activeGroup: '', activeGroupIcon: null, activeNode: '', activeNodeIcon: null };
+    if (modeStale) return unknown;
     if (proxyMode === 'direct') {
       return { activeGroup: 'DIRECT', activeGroupIcon: null, activeNode: 'DIRECT', activeNodeIcon: null };
     }
@@ -193,23 +194,17 @@ export const OverviewView: React.FC = () => {
     );
     const group =
       proxyMode === 'global'
-        ? proxies['GLOBAL'] || selectors[0]
+        ? proxies['GLOBAL']
         : proxies['Proxy'] || selectors[0];
-    if (!group) {
-      return {
-        activeGroup: 'Proxy',
-        activeGroupIcon: null,
-        activeNode: 'DIRECT',
-        activeNodeIcon: null,
-      };
-    }
+    if (!group?.now) return unknown;
 
-    let cur = group.now || 'DIRECT';
+    let cur = group.now;
     const visited = new Set<string>([group.name]);
     while (proxies[cur]?.now && !visited.has(cur)) {
       visited.add(cur);
       cur = proxies[cur].now!;
     }
+    if (visited.has(cur) || (proxies[cur]?.all && !proxies[cur].now)) return unknown;
     return {
       activeGroup: group.name,
       activeGroupIcon: group.icon || null,
@@ -253,9 +248,9 @@ export const OverviewView: React.FC = () => {
             </div>
             <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)] mt-1">
               <span>{t('overview.activeExit')}</span>
-              <ProxyAvatar name={activeNode} icon={activeNodeIcon} size="xs" />
+              {activeNode && <ProxyAvatar name={activeNode} icon={activeNodeIcon} size="xs" />}
               <span className="font-semibold text-[var(--text-primary)]">
-                {stripLeadingEmoji(activeNode)}
+                {activeNode ? stripLeadingEmoji(activeNode) : t('topo.unknown')}
               </span>
             </div>
           </div>
@@ -270,17 +265,23 @@ export const OverviewView: React.FC = () => {
           </button>
         </div>
 
-        <TrafficTopology
-          mode={proxyMode}
-          upSpeed={currentUp}
-          downSpeed={currentDown}
-          activeGroup={activeGroup}
-          activeGroupIcon={activeGroupIcon}
-          activeNode={activeNode}
-          activeNodeIcon={activeNodeIcon}
-          activeConnections={activeConnCount}
-          theme={resolvedTheme}
-        />
+        {!activeNode ? (
+          <div className="grid h-[192px] place-items-center rounded-2xl bg-[var(--bg-subtle)] text-sm text-[var(--text-secondary)]">
+            {t('topo.unknown')}
+          </div>
+        ) : (
+          <TrafficTopology
+            mode={proxyMode}
+            upSpeed={currentUp}
+            downSpeed={currentDown}
+            activeGroup={activeGroup}
+            activeGroupIcon={activeGroupIcon}
+            activeNode={activeNode}
+            activeNodeIcon={activeNodeIcon}
+            activeConnections={activeConnCount}
+            theme={resolvedTheme}
+          />
+        )}
       </motion.div>
 
       {/* 4 Telemetry Metric Bento Cards */}
