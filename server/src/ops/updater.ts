@@ -82,6 +82,9 @@ export async function runKernelUpdate(
     emit({ stage: 'checking', percent: 5, message: '正在检测 GitHub 最新稳定版...' });
     const check = await checkLatestRelease();
     const version = targetVersion || check.latestVersion;
+    if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
+      throw new Error(`非法版本号格式: ${version}`);
+    }
     const binPath = path.join(config.mihomoDir, 'mihomo');
     const backupPath = path.join(config.mihomoDir, 'mihomo.bak');
 

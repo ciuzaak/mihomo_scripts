@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { extractNodeEmoji, getTwemojiUrl } from '../lib/format';
 
 interface ProxyAvatarProps {
@@ -28,6 +28,14 @@ export const ProxyAvatar: React.FC<ProxyAvatarProps> = ({
 }) => {
   const [iconFailed, setIconFailed] = useState(false);
   const [twemojiFailed, setTwemojiFailed] = useState(false);
+
+  useEffect(() => {
+    setIconFailed(false);
+  }, [icon]);
+
+  useEffect(() => {
+    setTwemojiFailed(false);
+  }, [name]);
 
   const dims = SIZE_MAP[size];
   const validIcon = Boolean(icon && !iconFailed && /^(https?:\/\/|data:image\/)/i.test(icon));

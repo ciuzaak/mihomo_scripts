@@ -17,11 +17,16 @@ const HOP_BY_HOP = new Set([
 
 function buildUpstreamUrl(reqUrl: string, ws = false): string {
   const stripped = reqUrl.replace(/^\/mihomo/, '') || '/';
+  // Collapse leading slashes to prevent protocol-relative URLs (e.g. //evil.com)
+  const normalizedPath = `/${stripped.replace(/^\/+/, '')}`;
   const base = ws
     ? config.mihomoApiUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
     : config.mihomoApiUrl;
-  // Remove panel auth token from query before forwarding to Mihomo
-  const url = new URL(stripped, base);
+  const baseUrl = new URL(base);
+  const url = new URL(normalizedPath, baseUrl);
+  if (url.origin !== baseUrl.origin) {
+    throw new Error('Invalid upstream proxy path');
+  }
   url.searchParams.delete('token');
   return url.toString();
 }

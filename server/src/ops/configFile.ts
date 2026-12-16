@@ -218,6 +218,9 @@ function resolveBackupPath(name: string): string {
   if (safeName === 'config.yaml.bak') {
     return path.join(config.mihomoDir, 'config.yaml.bak');
   }
+  if (!/^config-[A-Za-z0-9_.-]+\.yaml$/.test(safeName)) {
+    throw new Error('非法的备份文件名');
+  }
   return path.join(getBackupsDir(), safeName);
 }
 

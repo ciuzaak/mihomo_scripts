@@ -156,6 +156,13 @@ export const ServerOpsView: React.FC = () => {
 
   const [releaseCheck, setReleaseCheck] = useState<ReleaseCheck | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const updateCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      updateCleanupRef.current?.();
+    };
+  }, []);
 
   const [configText, setConfigText] = useState('');
   const [configMeta, setConfigMeta] = useState<{ size: number; mtime: string | null } | null>(null);
@@ -274,8 +281,9 @@ export const ServerOpsView: React.FC = () => {
   };
 
   const handleStartKernelUpdate = () => {
+    updateCleanupRef.current?.();
     setUpdateProgress({ stage: 'checking', percent: 3, message: 'Connecting...' });
-    opsApi.streamKernelUpdate((ev) => {
+    updateCleanupRef.current = opsApi.streamKernelUpdate((ev) => {
       setUpdateProgress(ev);
       if (ev.stage === 'done') {
         pushToast({ kind: 'success', title: t('ops.updateDone'), detail: ev.message });

@@ -68,7 +68,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const obj = (data || {}) as Record<string, unknown>;
+    const genericHttpError =
+      typeof obj.error === 'string' &&
+      (obj.error === 'Internal Server Error' || obj.error === 'Bad Request');
     const msg =
+      (genericHttpError && typeof obj.message === 'string' && obj.message) ||
       (typeof obj.error === 'string' && obj.error) ||
       (typeof obj.message === 'string' && obj.message) ||
       `请求失败 (${res.status})`;

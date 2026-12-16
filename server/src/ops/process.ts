@@ -50,7 +50,7 @@ export async function findTargetMihomoPids(): Promise<number[]> {
 
         // Match either direct execution (`<dir>/mihomo -d <dir>`) or bash script (`bash <dir>/mihomo -d <dir>`)
         const matchesBinary = args.some((a) => path.resolve(a) === targetBin || a === targetBin);
-        const matchesDirArg = args.includes(targetDir);
+        const matchesDirArg = args.some((a) => path.resolve(a) === targetDir || a === targetDir);
         if (matchesBinary && matchesDirArg) {
           matched.push(pid);
         }

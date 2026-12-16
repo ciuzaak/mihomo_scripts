@@ -141,6 +141,9 @@ async function fetchSubscriptionContent(url: string): Promise<{
   content: string;
   userInfo: SubscriptionUserInfo | null;
 }> {
+  if (!/^https?:\/\//i.test(url)) {
+    throw new Error('订阅链接必须以 http:// 或 https:// 开头');
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25000);
   try {

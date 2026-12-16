@@ -11,7 +11,7 @@
 - **实时连接监控（Connections Inspector）**：虚拟列表实时流、画面冻结暂停、多维过滤、连接详情抽屉（代理链面包屑）、已关闭历史连接、**Top 域名/节点/规则流量分布**、长按蓄力防误触全量断开。
 - **分流规则与路由实验室（Rules & Route Lab）**：万级规则毫秒级检索、规则集合刷新、**交互式 DNS 查询与路由路径推演实验室**。
 - **双源实时日志（Live Logs）**：同时支持 Mihomo API WebSocket 日志流与宿主机 `runtime.log` SSE 流（即使内核崩溃也能实时看到启动日志）。
-- **交互体验**：温润瓷白 / 深邃曜黑 View Transitions 波纹主题切换、全局 `⌘K / Ctrl+K` 快捷指令面板、高危动作 **Hold-to-Confirm 长按蓄力开关**。
+- **交互体验**：`Light / Dark / System` 三态配色（支持跟随系统与 View Transitions 圆形波纹切换）、中英双语一键切换、原生支持 Mihomo `icon` 图片与清晰 Emoji/国旗头像、全局 `⌘K / Ctrl+K` 快捷指令面板、高危动作 **Hold-to-Confirm 长按蓄力开关**。
 
 ### 2. 服务端运维中心（原有脚本的全面进化）
 - **进程与缓存控制**（升级自 `run_mhm.sh`）：启动 / 停止 / 重启 / 无中断热重载 / 清缓存重启（`-f`），升级为**精准路径匹配 PID**，不再全局 `pkill mihomo`。
