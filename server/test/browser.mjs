@@ -13,15 +13,16 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-browser-'));
   let mode = 'direct';
   let exit = 'test-node';
+  let fallback = 'Proxy';
   const upstream = http.createServer((req, res) => {
     if (req.url === '/subscription') return res.end('mode: global\n');
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/rules') return res.end(JSON.stringify({ rules: [
       { type: 'DomainSuffix', payload: 'static.invalid', proxy: 'DIRECT' },
       { type: 'RULE-SET', payload: 'external', proxy: 'DIRECT' },
-      { type: 'MATCH', payload: '', proxy: 'Proxy' },
+      { type: 'MATCH', payload: '', proxy: fallback },
     ] }));
-    res.end(JSON.stringify({ proxies: { Proxy: { type: 'Selector', name: 'Proxy', now: exit } },
+    res.end(JSON.stringify({ proxies: { Proxy: { type: 'Selector', name: 'Proxy', now: exit, all: [...new Set([exit, 'switch-target'])] } },
       mode, version: 'test' }));
   });
   const ws = new WebSocketServer({ server: upstream });
@@ -157,6 +158,25 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   }
   await page.getByTitle('Refresh all state').click();
   await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
+  const command = async (query) => {
+    await page.keyboard.press('Control+k');
+    const input = page.getByPlaceholder(/Search pages/);
+    await input.fill(query);
+    await input.press('Enter');
+    await input.waitFor({ state: 'hidden' });
+  };
+  await page.route('**/mihomo/proxies/Proxy', (route) => {
+    assert.equal(route.request().method(), 'PUT');
+    exit = route.request().postDataJSON().name;
+    return route.fulfill({ status: 204 });
+  }, { times: 1 });
+  await page.route('**/mihomo/proxies', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await command('switch-target');
+  await page.getByText(/Selection accepted for Proxy/).waitFor();
+  await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('Exit unknown').waitFor();
+  assert.equal(exit, 'switch-target');
+  await page.getByTitle('Refresh all state').click();
+  await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('switch-target').waitFor();
   await nav('Rules');
   await page.getByText('RULE-SET', { exact: true }).waitFor();
   await button('Simulate').click();
@@ -171,6 +191,17 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByText('STEP 1 · DNS Resolution (AAAA)', { exact: true }).waitFor();
   await page.getByText('www.static.invalid', { exact: true }).waitFor();
   assert.equal(await page.getByText(/Earlier rules/).count(), 0);
+  fallback = 'new-policy';
+  await command('Hot-reload config.yaml');
+  await page.getByText('new-policy', { exact: true }).first().waitFor();
+  assert.equal(await page.getByText(/Resolved Exit Chain/).count(), 0);
+  await page.getByPlaceholder(/e.g. github.com/).fill('fresh.invalid');
+  await button('Simulate').click();
+  await page.getByText(/Possible Exit Chain/).locator('..').getByText('new-policy', { exact: true }).waitFor();
+  fallback = 'after-refresh';
+  await page.getByTitle('Refresh all state').click();
+  await page.getByText('after-refresh', { exact: true }).first().waitFor();
+  assert.equal(await page.getByText(/Possible Exit Chain/).count(), 0);
   await nav('Connections');
   await page.getByText('conn-0.invalid:80').waitFor();
   disconnect('/connections');

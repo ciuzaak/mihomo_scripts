@@ -21,7 +21,7 @@ import {
   stripLeadingEmoji,
 } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { refreshProxies, useAppStore } from '../store/useAppStore';
+import { refreshProxies, selectAndVerifyProxy, useAppStore } from '../store/useAppStore';
 import type { ProxyProvider } from '../types/mihomo';
 
 type SortKey = 'default' | 'delay-asc' | 'delay-desc' | 'name';
@@ -158,11 +158,10 @@ export const ProxiesView: React.FC = () => {
       return;
     }
     try {
-      await mihomoApi.selectProxy(activeGroup.name, nodeName);
-      await refreshProxies();
+      const verified = await selectAndVerifyProxy(activeGroup.name, nodeName);
       pushToast({
-        kind: 'success',
-        title: t('proxies.switched', { group: activeGroup.name, node: nodeName }),
+        kind: verified ? 'success' : 'warning',
+        title: t(verified ? 'proxies.switched' : 'proxies.unverified', { group: activeGroup.name, node: nodeName }),
       });
     } catch (err) {
       pushToast({

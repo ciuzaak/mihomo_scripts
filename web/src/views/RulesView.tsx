@@ -72,33 +72,51 @@ export const RulesView: React.FC = () => {
 
   const listRef = useRef<HTMLDivElement | null>(null);
 
+  const dataVersion = useRef(0);
+  const [rulesLoading, setRulesLoading] = useState(true);
   const loadData = async () => {
+    const version = ++dataVersion.current;
+    setRulesLoading(true);
+    setLabLoading(false);
+    setLabResult(null);
+    setRules([]);
+    setProviders([]);
     try {
       const [rRes, pRes] = await Promise.all([
         mihomoApi.rules(),
         mihomoApi.ruleProviders().catch(() => ({ providers: {} })),
       ]);
-      setRules(rRes.rules || []);
+      if (version !== dataVersion.current) return;
+      if (!Array.isArray(rRes?.rules) || rRes.rules.some((rule) =>
+        typeof rule?.type !== 'string' || typeof rule.proxy !== 'string' ||
+        (rule.payload != null && typeof rule.payload !== 'string'))) throw new Error(t('rules.fetchFailed'));
+      setRules(rRes.rules);
       setProviders(Object.values(pRes.providers || {}));
     } catch (err) {
+      if (version !== dataVersion.current) return;
       pushToast({
         kind: 'error',
         title: t('rules.fetchFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      if (version === dataVersion.current) setRulesLoading(false);
     }
   };
 
+  // Both a dashboard refresh and a hot reload replace the proxy snapshot.
+  // Never combine a new proxy chain with rules or DNS from the previous one.
   useEffect(() => {
     void loadData();
-  }, []);
+    return () => { dataVersion.current++; };
+  }, [proxies]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return rules;
     return rules.filter(
       (r) =>
-        r.payload.toLowerCase().includes(q) ||
+        (r.payload || '').toLowerCase().includes(q) ||
         r.proxy.toLowerCase().includes(q) ||
         r.type.toLowerCase().includes(q),
     );
@@ -114,7 +132,8 @@ export const RulesView: React.FC = () => {
   const handleRunLab = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = labDomain.trim().replace(/^https?:\/\//, '').split('/')[0];
-    if (!clean) return;
+    if (!clean || labLoading || rulesLoading) return;
+    const version = dataVersion.current;
     setLabLoading(true);
     let dns: DnsQueryResponse | null = null;
     let dnsError: string | undefined;
@@ -124,6 +143,7 @@ export const RulesView: React.FC = () => {
       dnsError = err instanceof Error ? err.message : String(err);
     }
 
+    if (version !== dataVersion.current) return;
     const { matchedRule, unresolved } = simulateRuleMatch(clean, rules);
     const resolvedChain: string[] = [];
     if (matchedRule) {
@@ -193,7 +213,7 @@ export const RulesView: React.FC = () => {
           </select>
           <button
             type="submit"
-            disabled={labLoading}
+            disabled={labLoading || rulesLoading}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 text-white text-xs font-semibold shadow-md shadow-indigo-500/20 cursor-pointer disabled:opacity-60"
           >
             <Sparkles className="w-3.5 h-3.5" />

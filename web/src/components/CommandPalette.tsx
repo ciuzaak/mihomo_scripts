@@ -20,7 +20,7 @@ import { mihomoApi, opsApi } from '../lib/api';
 import { getLatestDelay, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { setThemeWithRipple } from '../lib/theme';
-import { refreshDashboard, refreshProxies, useAppStore } from '../store/useAppStore';
+import { refreshDashboard, selectAndVerifyProxy, useAppStore } from '../store/useAppStore';
 import type { NavView } from '../types/mihomo';
 import { ProxyAvatar } from './ProxyAvatar';
 
@@ -213,11 +213,10 @@ export const CommandPalette: React.FC = () => {
           run: async () => {
             setCommandPaletteOpen(false);
             try {
-              await mihomoApi.selectProxy(primaryGroup.name, nodeName);
-              await refreshProxies();
+              const verified = await selectAndVerifyProxy(primaryGroup.name, nodeName);
               pushToast({
-                kind: 'success',
-                title: t('proxies.switched', { group: primaryGroup.name, node: nodeName }),
+                kind: verified ? 'success' : 'warning',
+                title: t(verified ? 'proxies.switched' : 'proxies.unverified', { group: primaryGroup.name, node: nodeName }),
               });
             } catch (err) {
               pushToast({

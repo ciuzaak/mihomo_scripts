@@ -240,9 +240,25 @@ export async function refreshProcessStatus() {
 export async function refreshProxies() {
   const id = ++proxyRevision;
   const { authStatus } = useAppStore.getState();
-  const response = await mihomoApi.proxies();
-  const state = useAppStore.getState();
-  if (id === proxyRevision && state.authStatus === authStatus) state.setProxies(response.proxies);
+  try {
+    const response = await mihomoApi.proxies();
+    const state = useAppStore.getState();
+    if (id !== proxyRevision || state.authStatus !== authStatus) return null;
+    state.setProxies(response.proxies);
+    return response.proxies;
+  } catch (error) {
+    const state = useAppStore.getState();
+    if (id === proxyRevision && state.authStatus === authStatus) state.setProxies({});
+    throw error;
+  }
+}
+
+// A successful PUT followed by a failed GET has already changed the kernel.
+// Keep that outcome separate from failures to submit the selection.
+export async function selectAndVerifyProxy(group: string, name: string) {
+  await mihomoApi.selectProxy(group, name);
+  const nodes = await refreshProxies().catch(() => null);
+  return nodes?.[group]?.now === name;
 }
 
 export async function refreshDashboard() {
