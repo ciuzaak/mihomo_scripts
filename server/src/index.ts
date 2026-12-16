@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
-import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { registerAuthRoutes } from './auth.js';
@@ -18,11 +17,6 @@ async function main() {
       level: process.env.LOG_LEVEL || 'info',
     },
     bodyLimit: 16 * 1024 * 1024, // 16MB for large config.yaml files
-  });
-
-  await app.register(cors, {
-    origin: true,
-    credentials: true,
   });
 
   await app.register(websocket);

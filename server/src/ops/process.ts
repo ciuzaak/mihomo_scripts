@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import { openSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import yaml from 'js-yaml';
+import { mockVersion } from './sandbox.js';
 import { config } from '../config.js';
 
 const execFileAsync = promisify(execFile);
@@ -31,37 +33,33 @@ export interface ProcessInfo {
  * Never uses global `pkill mihomo`, preventing accidental cross-instance kills.
  */
 export async function findTargetMihomoPids(): Promise<number[]> {
-  const targetBin = path.resolve(config.mihomoDir, 'mihomo');
-  const targetDir = path.resolve(config.mihomoDir);
   const matched: number[] = [];
-
-  try {
-    const entries = await fs.readdir('/proc');
-    for (const entry of entries) {
-      if (!/^\d+$/.test(entry)) continue;
-      const pid = Number(entry);
-      if (pid === process.pid) continue;
-
-      try {
-        const raw = await fs.readFile(`/proc/${pid}/cmdline`, 'utf8');
-        if (!raw) continue;
-        const args = raw.split('\0').filter(Boolean);
-        if (args.length === 0) continue;
-
-        // Match either direct execution (`<dir>/mihomo -d <dir>`) or bash script (`bash <dir>/mihomo -d <dir>`)
-        const matchesBinary = args.some((a) => path.resolve(a) === targetBin || a === targetBin);
-        const matchesDirArg = args.some((a) => path.resolve(a) === targetDir || a === targetDir);
-        if (matchesBinary && matchesDirArg) {
-          matched.push(pid);
-        }
-      } catch {
-        // Process exited or unreadable
-      }
+  if (process.platform !== 'linux') return matched;
+  const targetDir = await fs.realpath(config.mihomoDir);
+  const bin = path.join(config.mihomoDir, 'mihomo');
+  const sandbox = config.opsMode === 'sandbox';
+  const executable = await fs.realpath(sandbox ? '/bin/bash' : bin).catch((e) => {
+    if (e.code !== 'ENOENT') throw e;
+    return null;
+  });
+  if (!executable) return matched;
+  for (const entry of await fs.readdir('/proc')) {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+    try {
+      const base = `/proc/${entry}`;
+      if (await fs.readlink(`${base}/exe`) !== executable) continue;
+      const argv = (await fs.readFile(`${base}/cmdline`, 'utf8')).split('\0');
+      if (sandbox && argv[1] !== bin) continue;
+      const args = argv.slice(sandbox ? 2 : 1);
+      const index = args.indexOf('-d');
+      if (index < 0 || !args[index + 1] || args.includes('-t') || args.includes('-v')) continue;
+      const dir = args[index + 1];
+      const cwd = path.isAbsolute(dir) ? '/' : await fs.readlink(`${base}/cwd`);
+      if (await fs.realpath(path.resolve(cwd, dir)) === targetDir) matched.push(Number(entry));
+    } catch {
+      // Process exited or belongs to another user.
     }
-  } catch {
-    // Non-linux fallback not needed here
   }
-
   return matched.sort((a, b) => a - b);
 }
 
@@ -102,9 +100,9 @@ async function getPidMetrics(pid: number): Promise<{ uptimeSec: number | null; r
   return { uptimeSec, rssBytes };
 }
 
-export async function getBinaryVersion(): Promise<string> {
-  const binPath = path.join(config.mihomoDir, 'mihomo');
+export async function getBinaryVersion(binPath = path.join(config.mihomoDir, 'mihomo')): Promise<string> {
   try {
+    if (config.opsMode === 'sandbox') return await mockVersion(binPath);
     const { stdout } = await execFileAsync(binPath, ['-v'], { timeout: 5000 });
     const match = stdout.match(/Mihomo\s+\S+\s+(v[0-9]+\.[0-9]+\.[0-9]+[^\s]*)/i);
     if (match) return match[1];
@@ -192,10 +190,82 @@ export async function stopMihomo(): Promise<{ stopped: number[]; message: string
     }
   }
   await new Promise((r) => setTimeout(r, 200));
+  if ((await findTargetMihomoPids()).length) throw new Error('Mihomo 未能停止');
   return { stopped: pids, message: `已强制停止 Mihomo 进程 (PID: ${pids.join(', ')})` };
 }
 
-export async function startMihomo(): Promise<{ started: boolean; pid: number | null; message: string }> {
+export async function testKernelConfig(binary: string, file: string): Promise<void> {
+  if (config.opsMode === 'sandbox') return;
+  try {
+    await execFileAsync(binary, ['-t', '-d', config.mihomoDir, '-f', file], {
+      cwd: config.mihomoDir, timeout: 30000,
+    });
+  } catch {
+    throw new Error('Mihomo 校验候选配置失败，请检查内核和配置文件');
+  }
+}
+
+async function usesController(): Promise<boolean> {
+  if (config.opsMode !== 'production') return false;
+  const file = path.join(config.mihomoDir, 'config.yaml');
+  if (!await pathExists(file)) return false;
+  const cfg = yaml.load(await fs.readFile(file, 'utf8')) as Record<string, unknown>;
+  return Boolean(cfg?.['external-controller'] || cfg?.['external-controller-tls']);
+}
+
+function normalizeVersion(version: string) {
+  return version.trim().replace(/^v(?=\d)/i, '');
+}
+
+async function controllerReady(expected: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${config.mihomoApiUrl}/version`, {
+      headers: config.mihomoSecret ? { Authorization: `Bearer ${config.mihomoSecret}` } : {},
+      signal: AbortSignal.timeout(1200),
+    });
+    const status = await response.json() as { version?: string };
+    return response.ok && expected !== 'unknown' && typeof status.version === 'string'
+      && normalizeVersion(status.version) === normalizeVersion(expected);
+  } catch {
+    return false;
+  }
+}
+
+// Check the *old* configuration before a transactional stop. An unreachable
+// controller must not turn a functioning proxy into a failed deployment.
+export async function preflightReplacement(): Promise<boolean> {
+  const running = (await findTargetMihomoPids()).length > 0;
+  if (running && await usesController() && !await controllerReady(await getBinaryVersion())) {
+    throw new Error('当前控制器不可达或版本不匹配，已取消切换并保留原进程');
+  }
+  return running;
+}
+
+async function waitForStartup(pid: number, expectedVersion?: string) {
+  const production = config.opsMode === 'production';
+  const expected = await usesController() ? expectedVersion ?? await getBinaryVersion() : null;
+  // Headless installs have no readiness endpoint. Require a stability window
+  // even when another process is already answering the configured API URL.
+  const start = Date.now();
+  const stableMs = production ? 2000 : 500;
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!(await findTargetMihomoPids()).includes(pid)) {
+      throw new Error('Mihomo 启动失败，进程已退出，请查看 runtime.log');
+    }
+    if (Date.now() - start < stableMs) continue;
+    if (expected === null) return;
+    if (await controllerReady(expected) && (await findTargetMihomoPids()).includes(pid)) return;
+  } while (Date.now() - start < 15000);
+  throw new Error('Mihomo 控制器未就绪，请检查 API 地址、密钥和 runtime.log');
+}
+
+type Replacement = 'apply' | 'recover';
+
+export async function startMihomo(options?: {
+  expectedVersion?: string;
+  replacement?: Replacement;
+}): Promise<{ started: boolean; pid: number | null; message: string }> {
   const existing = await findTargetMihomoPids();
   if (existing.length > 0) {
     return {
@@ -208,31 +278,37 @@ export async function startMihomo(): Promise<{ started: boolean; pid: number | n
   const binPath = path.join(config.mihomoDir, 'mihomo');
   const logPath = path.join(config.mihomoDir, 'runtime.log');
 
-  await fs.access(binPath);
-  const outFd = openSync(logPath, 'a');
-  const errFd = openSync(logPath, 'a');
-
-  const child = spawn(binPath, ['-d', config.mihomoDir], {
-    cwd: config.mihomoDir,
-    detached: true,
-    stdio: ['ignore', outFd, errFd],
-  });
-  child.unref();
-  closeSync(outFd);
-  closeSync(errFd);
-
-  await new Promise((r) => setTimeout(r, 350));
-  const running = await findTargetMihomoPids();
-  const pid = running[0] ?? child.pid ?? null;
-
-  return {
-    started: running.length > 0,
-    pid,
-    message:
-      running.length > 0
-        ? `已启动 Mihomo (PID: ${pid})`
-        : '启动命令已执行，但未检测到常驻进程，请查看 runtime.log',
-  };
+  if (config.opsMode === 'sandbox') await mockVersion(binPath);
+  const logFd = openSync(logPath, 'a', 0o600);
+  let pid: number;
+  try {
+    const child = spawn(binPath, ['-d', config.mihomoDir], {
+      cwd: config.mihomoDir,
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+    });
+    pid = await new Promise<number>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('spawn', () => resolve(child.pid!));
+    });
+    child.unref();
+  } finally {
+    closeSync(logFd);
+  }
+  try {
+    await waitForStartup(pid, options?.expectedVersion);
+  } catch (error) {
+    if ((await findTargetMihomoPids()).includes(pid)) {
+      // Only a transaction with a fallback can safely stop a live candidate.
+      if (options?.replacement !== 'apply') {
+        const state = options?.replacement === 'recover' ? '原进程已恢复' : '进程仍在运行';
+        throw new Error(`${state} (PID: ${pid})，尚未确认控制器就绪: ${error}`);
+      }
+      await stopMihomo();
+    }
+    throw error;
+  }
+  return { started: true, pid, message: `已启动 Mihomo (PID: ${pid})` };
 }
 
 export async function flushCacheFiles(): Promise<{ removed: string[] }> {
@@ -251,7 +327,11 @@ export async function flushCacheFiles(): Promise<{ removed: string[] }> {
 
 export async function restartMihomo(options?: {
   flushCache?: boolean;
+  replacement?: Replacement;
 }): Promise<{ message: string; removedCache: string[]; pid: number | null }> {
+  // Config transactions preflight the old file before swapping it. A manual
+  // restart must make the same check before clearing caches or sending signals.
+  if (!options?.replacement) await preflightReplacement();
   let removedCache: string[] = [];
   if (options?.flushCache) {
     const res = await flushCacheFiles();
@@ -260,7 +340,8 @@ export async function restartMihomo(options?: {
 
   await stopMihomo();
   await new Promise((r) => setTimeout(r, 250));
-  const started = await startMihomo();
+  const started = await startMihomo({ replacement: options?.replacement });
+  if (!started.started) throw new Error(started.message);
 
   const suffix =
     removedCache.length > 0 ? `，并清理了缓存 (${removedCache.join(', ')})` : '';
@@ -285,6 +366,7 @@ export async function hotReloadConfig(): Promise<{ ok: boolean; message: string 
   }
   const res = await fetch(`${config.mihomoApiUrl}/configs?force=true`, {
     method: 'PUT',
+    signal: AbortSignal.timeout(15000),
     headers,
     body: JSON.stringify({ path: path.join(config.mihomoDir, 'config.yaml') }),
   });
@@ -295,14 +377,39 @@ export async function hotReloadConfig(): Promise<{ ok: boolean; message: string 
   return { ok: true, message: '已无中断热重载 config.yaml' };
 }
 
-export async function readRuntimeLogTail(lines = 200): Promise<string[]> {
-  const logPath = path.join(config.mihomoDir, 'runtime.log');
+// Bound both memory and I/O, including logs with no newline for many megabytes.
+export async function runtimeLogSnapshot(lines: number, streaming = false) {
+  const file = await fs.open(path.join(config.mihomoDir, 'runtime.log'), 'r').catch((e) => {
+    if (e.code !== 'ENOENT') throw e;
+    return null;
+  });
+  if (!file) return { lines: [] as string[], size: 0, ino: 0, pending: Buffer.alloc(0) };
   try {
-    const content = await fs.readFile(logPath, 'utf8');
-    const all = content.split(/\r?\n/);
-    if (all.length > 0 && all[all.length - 1] === '') all.pop();
-    return all.slice(-Math.max(1, Math.min(lines, 2000)));
-  } catch {
-    return [];
+    const { size, ino } = await file.stat();
+    const count = Math.max(1, Math.min(Math.floor(lines), 2000));
+    const limit = Math.max(0, size - 512 * 1024);
+    const chunks: Buffer[] = [];
+    let found = 0;
+    let end = size;
+    while (end > limit && found <= count) {
+      const start = Math.max(limit, end - 16384);
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(end - start), 0, end - start, start);
+      const chunk = buffer.subarray(0, bytesRead);
+      chunks.unshift(chunk);
+      for (const byte of chunk) if (byte === 10) found++;
+      end = start;
+    }
+    const raw = Buffer.concat(chunks);
+    const split = streaming ? raw.lastIndexOf(10) + 1 : raw.length;
+    const pending = Buffer.from(raw.subarray(split));
+    const result = raw.subarray(0, split).toString('utf8').split(/\r?\n/);
+    if (result.at(-1) === '') result.pop();
+    return { lines: result.slice(-count), size, ino, pending };
+  } finally {
+    await file.close();
   }
+}
+
+export async function readRuntimeLogTail(lines = 200): Promise<string[]> {
+  return (await runtimeLogSnapshot(lines)).lines;
 }

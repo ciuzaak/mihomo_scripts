@@ -4,6 +4,7 @@ import path from 'node:path';
 import { config, getStudioDataDir } from '../config.js';
 import {
   computeConfigDiff,
+  readCurrentConfig,
   saveConfigContent,
   validateYamlContent,
   type ConfigValidation,
@@ -64,20 +65,41 @@ export function maskUrl(url: string): string {
   }
 }
 
-async function loadRawSubscriptions(): Promise<SubscriptionItem[]> {
-  await fs.mkdir(getStudioDataDir(), { recursive: true });
-  let items: SubscriptionItem[] = [];
-  try {
-    const raw = await fs.readFile(getStorePath(), 'utf8');
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) items = parsed;
-  } catch {
-    items = [];
-  }
+const isEnv = (item: SubscriptionItem) => item.id === 'env-default' || item.fromEnv === true;
+let environmentItem: SubscriptionItem | undefined;
 
-  // Auto-seed MIHOMO_LINK env variable if present and not yet registered
-  if (config.mihomoLink && !items.some((i) => i.url === config.mihomoLink)) {
-    items.unshift({
+async function readStore(): Promise<SubscriptionItem[]> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(getStorePath(), 'utf8'));
+    if (!Array.isArray(parsed)) throw new Error('订阅数据格式错误');
+    return parsed;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    return [];
+  }
+}
+
+// All callers share the first migration; later reads see only atomic store replacements.
+let migration: { dir: string; ready: Promise<void> } | undefined;
+async function prepareStore(dir: string) {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const items = await readStore();
+  if (items.some(isEnv)) await saveRawSubscriptions(items);
+}
+
+async function loadRawSubscriptions(): Promise<SubscriptionItem[]> {
+  const dir = getStudioDataDir();
+  if (migration?.dir !== dir) {
+    migration = { dir, ready: prepareStore(dir).catch((e) => {
+      migration = undefined;
+      throw e;
+    }) };
+  }
+  await migration.ready;
+  const items = (await readStore()).filter((item) => !isEnv(item));
+  if (environmentItem?.url !== config.mihomoLink) environmentItem = undefined;
+  if (config.mihomoLink) {
+    environmentItem ??= {
       id: 'env-default',
       name: '默认环境变量订阅 (MIHOMO_LINK)',
       url: config.mihomoLink,
@@ -85,16 +107,21 @@ async function loadRawSubscriptions(): Promise<SubscriptionItem[]> {
       lastUpdated: null,
       lastError: null,
       userInfo: null,
-    });
-    await saveRawSubscriptions(items);
+    };
+    items.unshift(environmentItem);
   }
-
   return items;
 }
 
 async function saveRawSubscriptions(items: SubscriptionItem[]): Promise<void> {
-  await fs.mkdir(getStudioDataDir(), { recursive: true });
-  await fs.writeFile(getStorePath(), JSON.stringify(items, null, 2), 'utf8');
+  const temporary = `${getStorePath()}.${crypto.randomUUID()}`;
+  try {
+    const userItems = items.filter((i) => !isEnv(i));
+    await fs.writeFile(temporary, JSON.stringify(userItems, null, 2), { mode: 0o600, flag: 'wx' });
+    await fs.rename(temporary, getStorePath());
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
 }
 
 export async function listSubscriptions() {
@@ -129,6 +156,7 @@ export async function addSubscription(name: string, url: string) {
 
 export async function deleteSubscription(id: string): Promise<{ deleted: boolean }> {
   const items = await loadRawSubscriptions();
+  if (id === 'env-default') throw new Error('环境订阅请通过 MIHOMO_LINK 管理');
   const next = items.filter((i) => i.id !== id);
   if (next.length === items.length) {
     throw new Error('订阅不存在');
@@ -177,16 +205,25 @@ async function resolveSubscriptionTarget(idOrUrl: { id?: string; url?: string })
   throw new Error('请提供订阅 ID 或链接');
 }
 
+const previewKey = crypto.randomBytes(32);
+
+function digestOf(id: string | undefined, url: string, current: string, content: string) {
+  return crypto.createHmac('sha256', previewKey)
+    .update(JSON.stringify([id, url, current, content])).digest('hex');
+}
+
 export async function previewSubscriptionUpdate(target: { id?: string; url?: string }): Promise<{
   validation: ConfigValidation;
   userInfo: SubscriptionUserInfo | null;
   diff: { patch: string; addedLines: number; removedLines: number; changed: boolean };
   size: number;
+  digest: string;
 }> {
   const { items, item, url } = await resolveSubscriptionTarget(target);
   const { content, userInfo } = await fetchSubscriptionContent(url);
   const validation = validateYamlContent(content);
-  const diff = await computeConfigDiff(content, 'subscription-preview.yaml');
+  const current = (await readCurrentConfig()).content;
+  const diff = await computeConfigDiff(content, 'subscription-preview.yaml', current);
 
   if (item && userInfo) {
     item.userInfo = userInfo;
@@ -197,12 +234,13 @@ export async function previewSubscriptionUpdate(target: { id?: string; url?: str
     validation,
     userInfo,
     diff,
+    digest: digestOf(item?.id, url, current, content),
     size: Buffer.byteLength(content, 'utf8'),
   };
 }
 
 export async function applySubscriptionUpdate(
-  target: { id?: string; url?: string },
+  target: { id?: string; url?: string; digest?: string },
   reloadMode: 'hot' | 'restart' | 'none' = 'hot',
 ): Promise<{
   ok: boolean;
@@ -211,10 +249,15 @@ export async function applySubscriptionUpdate(
   userInfo: SubscriptionUserInfo | null;
   reloadMessage?: string;
 }> {
+  if (!target.digest) throw new Error('请先预览订阅');
   const { items, item, url } = await resolveSubscriptionTarget(target);
 
   try {
     const { content, userInfo } = await fetchSubscriptionContent(url);
+    const current = (await readCurrentConfig()).content;
+    if (digestOf(item?.id, url, current, content) !== target.digest) {
+      throw new Error('订阅源、订阅内容或本地配置已变化，请重新预览');
+    }
     const result = await saveConfigContent(content, {
       reloadMode,
       backupLabel: 'sub',

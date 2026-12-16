@@ -1,12 +1,11 @@
 import fs from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
 import { config } from '../config.js';
-import { getBinaryVersion, startMihomo, stopMihomo } from './process.js';
+import { preflightReplacement, getBinaryVersion, startMihomo, stopMihomo, testKernelConfig } from './process.js';
 import { buildMockMihomoBinary } from './sandbox.js';
 
 const RELEASES_URL = 'https://github.com/MetaCubeX/mihomo/releases';
@@ -74,170 +73,125 @@ export type UpdateProgressEvent = {
   version?: string;
 };
 
-export async function runKernelUpdate(
-  emit: (ev: UpdateProgressEvent) => void,
-  targetVersion?: string,
-): Promise<void> {
-  try {
-    emit({ stage: 'checking', percent: 5, message: '正在检测 GitHub 最新稳定版...' });
-    const check = await checkLatestRelease();
-    const version = targetVersion || check.latestVersion;
-    if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
-      throw new Error(`非法版本号格式: ${version}`);
-    }
-    const binPath = path.join(config.mihomoDir, 'mihomo');
-    const backupPath = path.join(config.mihomoDir, 'mihomo.bak');
+type Emit = (event: UpdateProgressEvent) => void;
 
-    if (config.opsMode === 'sandbox') {
-      // Simulate streaming download & install safely in sandbox dir
-      emit({
-        stage: 'downloading',
-        percent: 15,
-        message: `[Sandbox] 开始下载 mihomo-linux-${check.arch}-${version}.gz`,
-        bytesDownloaded: 0,
-        bytesTotal: 18_500_000,
-        version,
-      });
+async function downloadKernel(version: string, candidate: string, emit: Emit) {
+  if (config.opsMode === 'sandbox') {
+    emit({ stage: 'downloading', percent: 40, message: '[Sandbox] 模拟下载中', version });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await fs.writeFile(candidate, buildMockMihomoBinary(version), { mode: 0o700 });
+    return;
+  }
 
-      for (let pct = 25; pct <= 75; pct += 15) {
-        await new Promise((r) => setTimeout(r, 280));
+  const fileName = `mihomo-linux-${getMihomoArch()}-${version}.gz`;
+  const url = `${RELEASES_URL}/download/${version}/${fileName}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(180000) });
+  if (!res.ok || !res.body) throw new Error(`下载失败: HTTP ${res.status}`);
+  const bytesTotal = Number(res.headers.get('content-length') || 0);
+  const archive = `${candidate}.gz`;
+  let bytesDownloaded = 0;
+  let lastReport = 0;
+  const body = res.body;
+  async function* chunks() {
+    for await (const chunk of body!) {
+      bytesDownloaded += chunk.byteLength;
+      if (Date.now() - lastReport > 200) {
+        lastReport = Date.now();
         emit({
-          stage: 'downloading',
-          percent: pct,
-          message: `[Sandbox] 模拟下载中 (${pct}%)...`,
-          bytesDownloaded: Math.floor((18_500_000 * pct) / 100),
-          bytesTotal: 18_500_000,
-          version,
+          stage: 'downloading', version, bytesDownloaded, bytesTotal,
+          percent: bytesTotal ? Math.min(75, 10 + Math.floor(bytesDownloaded / bytesTotal * 65)) : 45,
+          message: `正在下载 ${fileName}...`,
         });
       }
-
-      emit({ stage: 'extracting', percent: 82, message: '[Sandbox] 正在解压并校验二进制...', version });
-      await new Promise((r) => setTimeout(r, 250));
-
-      emit({ stage: 'installing', percent: 90, message: '[Sandbox] 备份旧内核为 mihomo.bak 并替换...', version });
-      try {
-        await fs.copyFile(binPath, backupPath);
-      } catch {
-        // ignore if missing
-      }
-      await stopMihomo();
-      await fs.writeFile(binPath, buildMockMihomoBinary(version), { mode: 0o755 });
-
-      emit({ stage: 'restarting', percent: 95, message: '[Sandbox] 正在重启沙箱 Mihomo 进程...', version });
-      const started = await startMihomo();
-      emit({
-        stage: 'done',
-        percent: 100,
-        message: `[Sandbox] 更新完成！当前版本 ${version} (${started.message})`,
-        version,
-      });
-      return;
+      yield chunk;
     }
+  }
+  await pipeline(chunks(), createWriteStream(archive));
+  emit({ stage: 'extracting', percent: 80, message: '正在解压安装包...', version });
+  await pipeline(createReadStream(archive), zlib.createGunzip(), createWriteStream(candidate));
+  await fs.chmod(candidate, 0o755);
+}
 
-    // Production real download & atomic install
-    const fileName = `mihomo-linux-${check.arch}-${version}.gz`;
-    const downloadUrl = `${RELEASES_URL}/download/${version}/${fileName}`;
-    emit({
-      stage: 'downloading',
-      percent: 10,
-      message: `正在下载 ${fileName}...`,
-      version,
-    });
-
-    const res = await fetch(downloadUrl);
-    if (!res.ok || !res.body) {
-      throw new Error(`下载失败: HTTP ${res.status}`);
+// Both upgrade and rollback use a same-filesystem staging directory. Prepare a
+// recovery copy before stopping anything. A failed rollback keeps its source.
+async function installKernel(target: string | null, emit: Emit) {
+  const bin = path.join(config.mihomoDir, 'mihomo');
+  const backup = path.join(config.mihomoDir, 'mihomo.bak');
+  const dir = await fs.mkdtemp(path.join(config.mihomoDir, '.mihomo-update-'));
+  const candidate = path.join(dir, 'candidate');
+  const previous = path.join(dir, 'previous');
+  let keepRecovery = false;
+  try {
+    if (target && await getBinaryVersion() === target) {
+      return { ok: true, version: target, message: `已安装 ${target}，保留现有备份` };
     }
-
-    const totalBytes = Number(res.headers.get('content-length') || 0);
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mihomo-update-'));
-    const gzPath = path.join(tmpDir, fileName);
-    const binTmpPath = path.join(tmpDir, 'mihomo');
-
+    if (target) await downloadKernel(target, candidate, emit);
+    else await fs.copyFile(backup, candidate);
+    const version = await getBinaryVersion(candidate);
+    if (!/^v\d+\.\d+\.\d+[^\s]*$/.test(version) || (target && target !== version)) {
+      throw new Error('内核版本校验失败');
+    }
+    await testKernelConfig(candidate, path.join(config.mihomoDir, 'config.yaml'));
+    emit({ stage: 'installing', percent: 90, message: '正在备份旧内核...', version });
+    let hasOriginal = true;
     try {
-      let downloaded = 0;
-      const fileStream = createWriteStream(gzPath);
-      const reader = res.body.getReader();
-      let lastReport = 0;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        fileStream.write(value);
-        downloaded += value.byteLength;
-        const now = Date.now();
-        if (now - lastReport > 200) {
-          lastReport = now;
-          const pct = totalBytes > 0 ? Math.min(75, 10 + Math.floor((downloaded / totalBytes) * 65)) : 45;
-          emit({
-            stage: 'downloading',
-            percent: pct,
-            message: `正在下载 ${fileName}...`,
-            bytesDownloaded: downloaded,
-            bytesTotal: totalBytes || undefined,
-            version,
-          });
-        }
-      }
-      await new Promise<void>((resolve, reject) => {
-        fileStream.end(() => resolve());
-        fileStream.on('error', reject);
-      });
-
-      emit({ stage: 'extracting', percent: 80, message: '正在解压 .gz 安装包...', version });
-      const gzHandle = await fs.open(gzPath, 'r');
-      const srcStream = Readable.from(gzHandle.createReadStream());
-      await pipeline(srcStream, zlib.createGunzip(), createWriteStream(binTmpPath));
-      await fs.chmod(binTmpPath, 0o755);
-
-      emit({ stage: 'installing', percent: 90, message: '正在备份旧内核并原子替换...', version });
-      try {
-        await fs.copyFile(binPath, backupPath);
-      } catch {
-        // ignore if no existing binary
-      }
-
-      await stopMihomo();
-      await fs.copyFile(binTmpPath, binPath);
-      await fs.chmod(binPath, 0o755);
-
-      emit({ stage: 'restarting', percent: 96, message: '正在启动新版本 Mihomo...', version });
-      const started = await startMihomo();
-
-      emit({
-        stage: 'done',
-        percent: 100,
-        message: `内核已更新至 ${version}！${started.message}`,
-        version,
-      });
-    } finally {
-      await fs.rm(tmpDir, { recursive: true, force: true });
+      await fs.copyFile(bin, previous);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      hasOriginal = false;
     }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    emit({ stage: 'error', percent: 0, message: `更新失败: ${message}` });
+    if (target && hasOriginal) {
+      const existing = await fs.lstat(backup).catch((err) => {
+        if (err.code !== 'ENOENT') throw err;
+      });
+      if (existing && !existing.isFile()) throw new Error('mihomo.bak 不是普通文件');
+    }
+    const wasRunning = await preflightReplacement();
+    await stopMihomo();
+    let replaced = false;
+    try {
+      await fs.rename(candidate, bin);
+      replaced = true;
+      emit({ stage: 'restarting', percent: 96, message: '正在启动并验证内核...', version });
+      const started = await startMihomo({ expectedVersion: version, replacement: 'apply' });
+      if (!started.started) throw new Error(started.message);
+      // Commit the new backup only once the candidate is ready.
+      if (target && hasOriginal) await fs.rename(previous, backup);
+      return { ok: true, version, message: `内核已切换至 ${version}，${started.message}` };
+    } catch (error) {
+      try {
+        if (replaced) {
+          await stopMihomo();
+          if (hasOriginal) await fs.rename(previous, bin);
+          else await fs.unlink(bin);
+        }
+        if (wasRunning) {
+          const restored = await startMihomo({ replacement: 'recover' });
+          if (!restored.started) throw new Error(restored.message);
+        }
+      } catch (recovery) {
+        keepRecovery = true;
+        throw new Error(`内核切换失败 (${error})，恢复未完成: ${recovery}，暂存文件位于 ${dir}`);
+      }
+      throw new Error(`内核切换失败，已恢复原状态: ${error}`);
+    }
+  } finally {
+    if (!keepRecovery) await fs.rm(dir, { recursive: true, force: true });
   }
 }
 
-export async function rollbackKernelBinary(): Promise<{ ok: boolean; version: string; message: string }> {
-  const binPath = path.join(config.mihomoDir, 'mihomo');
-  const backupPath = path.join(config.mihomoDir, 'mihomo.bak');
-
+export async function runKernelUpdate(emit: Emit, targetVersion?: string): Promise<void> {
   try {
-    await fs.access(backupPath);
-  } catch {
-    throw new Error('未找到 mihomo.bak 备份文件，无法回退');
+    emit({ stage: 'checking', percent: 5, message: '正在检查目标版本...' });
+    const version = targetVersion ?? (await checkLatestRelease()).latestVersion;
+    if (!/^v\d+\.\d+\.\d+$/.test(version)) throw new Error('非法版本号格式');
+    const result = await installKernel(version, emit);
+    emit({ stage: 'done', percent: 100, message: result.message, version });
+  } catch (err) {
+    emit({ stage: 'error', percent: 0, message: `更新失败: ${err}` });
   }
+}
 
-  await stopMihomo();
-  await fs.copyFile(backupPath, binPath);
-  await fs.chmod(binPath, 0o755);
-  const started = await startMihomo();
-  const version = await getBinaryVersion();
-
-  return {
-    ok: true,
-    version,
-    message: `已回退内核至 ${version} (${started.message})`,
-  };
+export function rollbackKernelBinary() {
+  return installKernel(null, () => {});
 }

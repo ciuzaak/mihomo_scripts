@@ -54,7 +54,7 @@ interface AppState {
   setCommandPaletteOpen: (open: boolean) => void;
 
   authStatus: AuthStatus | null;
-  setAuthStatus: (s: AuthStatus) => void;
+  setAuthStatus: (s: AuthStatus | null) => void;
 
   mihomoVersion: MihomoVersion | null;
   setMihomoVersion: (v: MihomoVersion | null) => void;

@@ -36,7 +36,7 @@ function getUpstreamHeaders(reqHeaders?: Record<string, string | string[] | unde
   if (reqHeaders) {
     for (const [key, value] of Object.entries(reqHeaders)) {
       const lower = key.toLowerCase();
-      if (HOP_BY_HOP.has(lower) || lower === 'cookie' || lower === 'authorization') continue;
+      if (HOP_BY_HOP.has(lower) || lower === 'x-studio-instance' || lower === 'cookie' || lower === 'authorization') continue;
       if (typeof value === 'string') out[key] = value;
       else if (Array.isArray(value)) out[key] = value.join(', ');
     }
@@ -76,7 +76,11 @@ export function registerMihomoProxy(app: FastifyInstance): void {
 
       upstream.on('close', (code, reason) => {
         if (socket.readyState === WebSocket.OPEN) {
-          socket.close(code >= 1000 && code < 5000 ? code : 1000, reason.toString());
+          // 1005/1006 describe missing/abnormal closes locally and cannot go on the wire.
+          if (code === 1005) socket.close();
+          else if ((code >= 1000 && code <= 1014 && code !== 1004 && code !== 1006) ||
+                   (code >= 3000 && code <= 4999)) socket.close(code, reason);
+          else socket.close(1011, 'Upstream disconnected');
         }
       });
 

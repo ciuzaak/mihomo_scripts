@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { HoldToConfirm } from '../components/HoldToConfirm';
 import { ProxyAvatar } from '../components/ProxyAvatar';
-import { buildWsUrl, mihomoApi } from '../lib/api';
+import { connectWs, mihomoApi } from '../lib/api';
 import { formatBytes, formatRelativeTime, formatSpeed, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
@@ -40,46 +40,38 @@ export const ConnectionsView: React.FC = () => {
   const prevMapRef = useRef<Map<string, ConnectionItem>>(new Map());
   const parentRef = useRef<HTMLDivElement | null>(null);
 
+  const [offline, setOffline] = useState(false);
   useEffect(() => {
-    const ws = new WebSocket(buildWsUrl('/mihomo/connections'));
+    return connectWs<ConnectionsPayload>('/mihomo/connections', (data) => {
+      if (pausedRef.current || !data || !('connections' in data)) return;
+      const list = data.connections || [];
+      const prevMap = prevMapRef.current;
+      const nextMap = new Map<string, ConnectionItem>();
 
-    ws.onmessage = (ev) => {
-      if (pausedRef.current) return;
-      try {
-        const data = JSON.parse(ev.data) as ConnectionsPayload;
-        const list = data.connections || [];
-        const prevMap = prevMapRef.current;
-        const nextMap = new Map<string, ConnectionItem>();
+      const enriched = list.map((c) => {
+        const prev = prevMap.get(c.id);
+        const item: ConnectionItem = {
+          ...c,
+          downloadSpeed: prev ? Math.max(0, c.download - prev.download) : 0,
+          uploadSpeed: prev ? Math.max(0, c.upload - prev.upload) : 0,
+        };
+        nextMap.set(c.id, item);
+        return item;
+      });
 
-        const enriched = list.map((c) => {
-          const prev = prevMap.get(c.id);
-          const item: ConnectionItem = {
-            ...c,
-            downloadSpeed: prev ? Math.max(0, c.download - prev.download) : 0,
-            uploadSpeed: prev ? Math.max(0, c.upload - prev.upload) : 0,
-          };
-          nextMap.set(c.id, item);
-          return item;
-        });
-
-        const newlyClosed: ConnectionItem[] = [];
-        for (const [id, oldConn] of prevMap.entries()) {
-          if (!nextMap.has(id)) {
-            newlyClosed.push({ ...oldConn, downloadSpeed: 0, uploadSpeed: 0 });
-          }
+      const newlyClosed: ConnectionItem[] = [];
+      for (const [id, oldConn] of prevMap.entries()) {
+        if (!nextMap.has(id)) {
+          newlyClosed.push({ ...oldConn, downloadSpeed: 0, uploadSpeed: 0 });
         }
-        if (newlyClosed.length > 0) {
-          setClosedConns((cur) => [...newlyClosed, ...cur].slice(0, 200));
-        }
-
-        prevMapRef.current = nextMap;
-        setActiveConns(enriched);
-      } catch {
-        // ignore parse error
       }
-    };
+      if (newlyClosed.length > 0) {
+        setClosedConns((cur) => [...newlyClosed, ...cur].slice(0, 200));
+      }
 
-    return () => ws.close();
+      prevMapRef.current = nextMap;
+      setActiveConns(enriched);
+    }, setOffline);
   }, []);
 
   const filtered = useMemo(() => {
@@ -175,6 +167,7 @@ export const ConnectionsView: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      {offline && <p role="status" className="text-xs text-amber-500">{t('stream.offline')}</p>}
       {/* Toolbar */}
       <div className="bento-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">

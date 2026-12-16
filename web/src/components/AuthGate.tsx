@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { KeyRound, ShieldCheck } from 'lucide-react';
-import { authApi, setPanelToken } from '../lib/api';
+import { authApi } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
 interface AuthGateProps {
@@ -20,8 +20,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     setLoading(true);
     setError('');
     try {
-      const res = await authApi.login(secret.trim());
-      if (res.token) setPanelToken(res.token);
+      await authApi.login(secret.trim());
       onAuthenticated();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('auth.failed'));

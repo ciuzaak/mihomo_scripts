@@ -64,6 +64,7 @@ rules:
 `;
 
 export function buildMockMihomoBinary(version: string): string {
+  if (!/^v\d+\.\d+\.\d+$/.test(version)) throw new Error('非法沙箱版本');
   return `#!/bin/bash
 if [[ "$1" == "-v" ]]; then
   echo "Mihomo Meta ${version} linux amd64 with go1.26.11 (Sandbox Mock)"
@@ -71,62 +72,77 @@ if [[ "$1" == "-v" ]]; then
 fi
 echo "time=\\"$(date -Iseconds)\\" level=info msg=\\"[Sandbox] Start initial configuration in progress\\""
 echo "time=\\"$(date -Iseconds)\\" level=info msg=\\"[Sandbox] Mihomo ${version} listening in sandbox mode\\""
-trap 'echo "time=\\"$(date -Iseconds)\\" level=info msg=\\"[Sandbox] Graceful shutdown\\""; exit 0' TERM INT
+trap 'kill "$!" 2>/dev/null || true; echo "time=\\"$(date -Iseconds)\\" level=info msg=\\"[Sandbox] Graceful shutdown\\""; exit 0' TERM INT
 while true; do
-  sleep 15
+  sleep 15 &
+  wait $!
   echo "time=\\"$(date -Iseconds)\\" level=info msg=\\"[Sandbox] Heartbeat ok (pid=$$)\\""
 done
 `;
 }
 
+async function privateDirectory(dir: string): Promise<void> {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const st = await fs.lstat(dir);
+  if (!st.isDirectory() || (process.getuid && (await fs.realpath(dir)) !== dir) ||
+      (process.getuid && (st.uid !== process.getuid() || (st.mode & 0o077) !== 0))) {
+    throw new Error(`沙箱目录必须由当前用户独占且不能为符号链接 (0700): ${dir}`);
+  }
+}
+
+async function checkFile(file: string): Promise<void> {
+  const st = await fs.lstat(file);
+  if (!st.isFile() || st.nlink !== 1 ||
+      (process.getuid && (st.uid !== process.getuid() || (st.mode & 0o022) !== 0))) {
+    throw new Error(`不可信的沙箱文件: ${file}`);
+  }
+}
+
+export async function mockVersion(file: string): Promise<string> {
+  await checkFile(file);
+  const text = await fs.readFile(file, 'utf8');
+  const version = text.match(/Mihomo Meta (v\d+\.\d+\.\d+) /)?.[1];
+  if (!version || text !== buildMockMihomoBinary(version)) {
+    throw new Error('拒绝执行非 Studio 生成的沙箱程序');
+  }
+  return version;
+}
+
+async function seed(file: string, content: string, mode = 0o600) {
+  try {
+    await fs.writeFile(file, content, { mode, flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    await checkFile(file);
+  }
+}
+
 export async function ensureSandboxInitialized(): Promise<void> {
   if (config.opsMode !== 'sandbox') return;
-
-  await fs.mkdir(config.mihomoDir, { recursive: true });
-  await fs.mkdir(getStudioDataDir(), { recursive: true });
-  await fs.mkdir(getBackupsDir(), { recursive: true });
-  await fs.mkdir(path.join(config.mihomoDir, 'rule_provider'), { recursive: true });
-
-  const configPath = path.join(config.mihomoDir, 'config.yaml');
-  try {
-    await fs.access(configPath);
-  } catch {
-    await fs.writeFile(configPath, SAMPLE_CONFIG, 'utf8');
-  }
-
-  const binPath = path.join(config.mihomoDir, 'mihomo');
-  try {
-    await fs.access(binPath);
-  } catch {
-    await fs.writeFile(binPath, buildMockMihomoBinary('v1.19.30'), { mode: 0o755 });
-  }
-
-  const logPath = path.join(config.mihomoDir, 'runtime.log');
-  try {
-    await fs.access(logPath);
-  } catch {
-    const now = new Date().toISOString();
-    await fs.writeFile(
-      logPath,
-      [
-        `time="${now}" level=info msg="[Sandbox] Initialized isolated Mihomo sandbox at ${config.mihomoDir}"`,
-        `time="${now}" level=info msg="[Sandbox] Real /root/mihomo instance is completely untouched"`,
-      ].join('\n') + '\n',
-      'utf8',
-    );
-  }
-
-  // Create dummy cache files if missing so flush cache can be tested cleanly
-  const dummyFiles = [
-    path.join(config.mihomoDir, 'rule_provider', 'sandbox-rules.yaml'),
-    path.join(config.mihomoDir, 'ASN.mmdb'),
-    path.join(config.mihomoDir, 'geoip.metadb'),
-  ];
-  for (const file of dummyFiles) {
-    try {
-      await fs.access(file);
-    } catch {
-      await fs.writeFile(file, '# sandbox dummy cache file\n', 'utf8');
+  const dir = config.mihomoDir;
+  // Refuse symlinked or replaceable parents before creating any sandbox files.
+  if (process.getuid) {
+    for (let parent = path.dirname(dir); parent !== '/'; parent = path.dirname(parent)) {
+      const st = await fs.lstat(parent).catch((e) => {
+        if (e.code !== 'ENOENT') throw e;
+      });
+      if (st && (!st.isDirectory() || ![0, process.getuid()].includes(st.uid) ||
+          ((st.mode & 0o022) !== 0 && !(st.mode & 0o1000)))) {
+        throw new Error(`不可信的沙箱父目录: ${parent}`);
+      }
     }
+  }
+  await privateDirectory(dir);
+  const bin = path.join(dir, 'mihomo');
+  await seed(bin, buildMockMihomoBinary('v1.19.30'), 0o700);
+  await mockVersion(bin);
+  await privateDirectory(getStudioDataDir());
+  await privateDirectory(getBackupsDir());
+  await privateDirectory(path.join(dir, 'rule_provider'));
+  await seed(path.join(dir, 'config.yaml'), SAMPLE_CONFIG);
+  await seed(path.join(dir, 'runtime.log'),
+    `time="${new Date().toISOString()}" level=info msg="[Sandbox] Initialized at ${dir}"\n`);
+  for (const file of ['rule_provider/sandbox-rules.yaml', 'ASN.mmdb', 'geoip.metadb']) {
+    await seed(path.join(dir, file), '# sandbox dummy cache file\n');
   }
 }

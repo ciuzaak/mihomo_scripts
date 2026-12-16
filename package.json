@@ -12,6 +12,8 @@
     "build": "npm run build:web && npm run build:server",
     "start": "node server/dist/index.js",
     "start:sandbox": "OPS_MODE=sandbox READ_ONLY_PROXY=true node server/dist/index.js",
+    "test:browser": "npm --prefix server run test:browser",
+    "test": "npm --prefix server test",
     "typecheck": "npm --prefix server run typecheck && npm --prefix web run typecheck"
   }
 }

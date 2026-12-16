@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import yaml from 'js-yaml';
 import { createTwoFilesPatch } from 'diff';
 import { config, getBackupsDir } from '../config.js';
-import { hotReloadConfig, restartMihomo } from './process.js';
+import { preflightReplacement, hotReloadConfig, restartMihomo, stopMihomo, testKernelConfig } from './process.js';
 
 export interface ConfigValidation {
   valid: boolean;
@@ -75,7 +76,8 @@ export async function readCurrentConfig(): Promise<{
       mtime: stat.mtime.toISOString(),
       validation: validateYamlContent(content),
     };
-  } catch {
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     return {
       content: '',
       size: 0,
@@ -85,42 +87,41 @@ export async function readCurrentConfig(): Promise<{
   }
 }
 
-export async function createConfigBackup(label = 'manual'): Promise<string | null> {
-  const cfgPath = getConfigPath();
+async function createConfigBackup(previous: string, label: string): Promise<string | null> {
   try {
-    const content = await fs.readFile(cfgPath, 'utf8');
-    // Keep compatibility with legacy config.yaml.bak
-    await fs.writeFile(path.join(config.mihomoDir, 'config.yaml.bak'), content, 'utf8');
-
-    const backupsDir = getBackupsDir();
-    await fs.mkdir(backupsDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'backup';
-    const filename = `config-${stamp}-${safeLabel}.yaml`;
-    await fs.writeFile(path.join(backupsDir, filename), content, 'utf8');
-
-    // Keep last 20 snapshots
-    const files = (await fs.readdir(backupsDir))
-      .filter((f) => f.endsWith('.yaml'))
-      .sort()
-      .reverse();
-    for (const stale of files.slice(20)) {
-      await fs.rm(path.join(backupsDir, stale), { force: true });
-    }
-    return filename;
-  } catch {
-    return null;
+    await fs.copyFile(getConfigPath(), previous);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
   }
+  const backupsDir = getBackupsDir();
+  await fs.mkdir(backupsDir, { recursive: true, mode: 0o700 });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'backup';
+  const filename = `config-${stamp}-${safeLabel}-${randomUUID()}.yaml`;
+  await fs.copyFile(previous, path.join(backupsDir, filename));
+  const legacy = path.join(path.dirname(previous), 'legacy');
+  await fs.copyFile(previous, legacy);
+  await fs.chmod(legacy, 0o600);
+  await fs.rename(legacy, path.join(config.mihomoDir, 'config.yaml.bak'));
+
+  const files = (await fs.readdir(backupsDir))
+    .filter((f) => f.startsWith('config-') && f.endsWith('.yaml') && f !== filename)
+    .sort().reverse();
+  for (const stale of files.slice(19)) await fs.rm(path.join(backupsDir, stale));
+  return filename;
 }
 
-export async function computeConfigDiff(newContent: string, newLabel = 'new-config.yaml'): Promise<{
+export async function computeConfigDiff(
+  newContent: string, newLabel = 'new-config.yaml', currentContent?: string,
+): Promise<{
   patch: string;
   addedLines: number;
   removedLines: number;
   changed: boolean;
 }> {
-  const current = await readCurrentConfig();
-  const patch = createTwoFilesPatch('config.yaml (current)', newLabel, current.content, newContent, '', '', {
+  const current = currentContent ?? (await readCurrentConfig()).content;
+  const patch = createTwoFilesPatch('config.yaml (current)', newLabel, current, newContent, '', '', {
     context: 3,
   });
 
@@ -153,28 +154,41 @@ export async function saveConfigContent(
     throw new Error(`YAML 校验失败: ${validation.error}`);
   }
 
-  const backupName = await createConfigBackup(options?.backupLabel || 'edit');
+  const mode = options?.reloadMode ?? 'none';
+  if (!['hot', 'restart', 'none'].includes(mode)) throw new Error('无效的重载方式');
   const cfgPath = getConfigPath();
-  const tmpPath = `${cfgPath}.tmp-${Date.now()}`;
-  await fs.writeFile(tmpPath, content, 'utf8');
-  await fs.rename(tmpPath, cfgPath);
-
-  let reloadMessage: string | undefined;
-  const reloadMode = options?.reloadMode ?? 'none';
-  if (reloadMode === 'hot') {
-    const res = await hotReloadConfig();
-    reloadMessage = res.message;
-  } else if (reloadMode === 'restart') {
-    const res = await restartMihomo();
-    reloadMessage = res.message;
+  const dir = await fs.mkdtemp(`${cfgPath}.tmp-`);
+  const candidate = path.join(dir, 'candidate.yaml');
+  const previous = path.join(dir, 'previous.yaml');
+  try {
+    await fs.writeFile(candidate, content, { mode: 0o600 });
+    await testKernelConfig(path.join(config.mihomoDir, 'mihomo'), candidate);
+    const wasRunning = mode === 'restart' && await preflightReplacement();
+    const backupName = await createConfigBackup(previous, options?.backupLabel || 'edit');
+    await fs.rename(candidate, cfgPath);
+    try {
+      let reloadMessage: string | undefined;
+      if (mode === 'hot') reloadMessage = (await hotReloadConfig()).message;
+      if (mode === 'restart') reloadMessage = (await restartMihomo({ replacement: 'apply' })).message;
+      return { saved: true, backupName, validation, reloadMessage };
+    } catch (err) {
+      try {
+        if (backupName) await fs.rename(previous, cfgPath);
+        else await fs.unlink(cfgPath);
+        if (mode === 'restart') {
+          if (wasRunning) await restartMihomo({ replacement: 'recover' });
+          else await stopMihomo();
+        } else if (mode === 'hot' && backupName) {
+          await hotReloadConfig();
+        }
+      } catch (restoreErr) {
+        throw new Error(`配置应用失败 (${err})，恢复未完成，请检查配置和服务状态: ${restoreErr}`);
+      }
+      throw new Error(`配置应用失败，已恢复原配置: ${err}`);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
   }
-
-  return {
-    saved: true,
-    backupName,
-    validation,
-    reloadMessage,
-  };
 }
 
 export async function listConfigBackups(): Promise<BackupEntry[]> {

@@ -6,7 +6,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { FloatingDock } from './components/FloatingDock';
 import { ModePill } from './components/ModePill';
 import { ToastStack } from './components/ToastStack';
-import { authApi, buildWsUrl, mihomoApi, opsApi } from './lib/api';
+import { authApi, bindInstance, connectWs, mihomoApi, opsApi } from './lib/api';
 import { useI18n, type MessageKey } from './lib/i18n';
 import { applyThemeImmediate, subscribeSystemTheme } from './lib/theme';
 import { useAppStore } from './store/useAppStore';
@@ -61,27 +61,41 @@ export const App: React.FC = () => {
     });
   }, [themePreference, setResolvedTheme]);
 
-  const checkAuth = async () => {
-    try {
-      const status = await authApi.status();
-      setAuthStatus(status);
-    } catch {
-      setAuthStatus({
-        enabled: false,
-        authenticated: true,
-        opsMode: 'sandbox',
-        readOnlyProxy: true,
-        mihomoApiUrl: '',
-        mihomoDir: '',
-      });
-    } finally {
-      setCheckingAuth(false);
-    }
+  const [sessionInvalid, setSessionInvalid] = useState(false);
+  useEffect(() => {
+    const invalidate = () => {
+      setSessionInvalid(true);
+      setAuthStatus(null);
+    };
+    window.addEventListener('studio-session-invalid', invalidate);
+    return () => window.removeEventListener('studio-session-invalid', invalidate);
+  }, [setAuthStatus]);
+
+  const [authAttempt, setAuthAttempt] = useState(0);
+  const checkAuth = () => {
+    setCheckingAuth(true);
+    setAuthAttempt((n) => n + 1);
   };
 
   useEffect(() => {
-    void checkAuth();
-  }, []);
+    let active = true;
+    authApi.status().then((status) => {
+      if (!status || !status.instanceId || typeof status.enabled !== 'boolean' ||
+          typeof status.authenticated !== 'boolean' || typeof status.readOnlyProxy !== 'boolean' ||
+          !['sandbox', 'production'].includes(status.opsMode)) {
+        throw new Error('Invalid auth status');
+      }
+      if (active) {
+        bindInstance(status.instanceId);
+        setAuthStatus(status);
+      }
+    }).catch(() => {
+      if (active) setAuthStatus(null);
+    }).finally(() => {
+      if (active) setCheckingAuth(false);
+    });
+    return () => { active = false; };
+  }, [authAttempt, setAuthStatus]);
 
   const bootstrapData = async () => {
     setRefreshing(true);
@@ -107,42 +121,21 @@ export const App: React.FC = () => {
     if (!isAuthed) return;
     void bootstrapData();
 
-    let closed = false;
-    const sockets: WebSocket[] = [];
-
-    const connectWs = (path: string, onMessage: (data: unknown) => void) => {
-      if (closed) return;
-      const ws = new WebSocket(buildWsUrl(path));
-      sockets.push(ws);
-      ws.onmessage = (ev) => {
-        try {
-          onMessage(JSON.parse(ev.data));
-        } catch {
-          // ignore
-        }
-      };
-      ws.onclose = () => {
-        if (!closed) {
-          setTimeout(() => connectWs(path, onMessage), 3000);
-        }
-      };
-    };
-
-    connectWs('/mihomo/traffic', (raw) => {
+    const stopTraffic = connectWs('/mihomo/traffic', (raw) => {
       const d = raw as { up?: number; down?: number };
       if (typeof d.up === 'number' && typeof d.down === 'number') {
         pushTraffic(d.up, d.down);
       }
     });
 
-    connectWs('/mihomo/memory', (raw) => {
+    const stopMemory = connectWs('/mihomo/memory', (raw) => {
       const d = raw as { inuse?: number };
       if (typeof d.inuse === 'number') {
         setMemoryInuse(d.inuse);
       }
     });
 
-    connectWs('/mihomo/connections', (raw) => {
+    const stopConnections = connectWs('/mihomo/connections', (raw) => {
       const d = raw as ConnectionsPayload;
       if (typeof d.downloadTotal === 'number') {
         setConnSummary(d.connections?.length || 0, d.downloadTotal, d.uploadTotal || 0);
@@ -150,8 +143,9 @@ export const App: React.FC = () => {
     });
 
     return () => {
-      closed = true;
-      for (const ws of sockets) ws.close();
+      stopTraffic();
+      stopMemory();
+      stopConnections();
     };
   }, [isAuthed]);
 
@@ -163,7 +157,18 @@ export const App: React.FC = () => {
     );
   }
 
-  if (authStatus?.enabled && !authStatus.authenticated) {
+  if (!authStatus) {
+    return (
+      <main role="alert" className="min-h-screen flex flex-col items-center justify-center gap-4 text-sm">
+        {t('auth.unavailable')}
+        <button className="rounded-xl bg-indigo-500 px-4 py-2 text-white" onClick={sessionInvalid ? () => window.location.reload() : checkAuth}>
+          {t('dock.refresh')}
+        </button>
+      </main>
+    );
+  }
+
+  if (authStatus.enabled && !authStatus.authenticated) {
     return <AuthGate onAuthenticated={() => void checkAuth()} />;
   }
 

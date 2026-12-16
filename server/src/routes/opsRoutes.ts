@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
 import {
   computeConfigDiff,
@@ -16,6 +18,7 @@ import {
   getProcessStatus,
   hotReloadConfig,
   readRuntimeLogTail,
+  runtimeLogSnapshot,
   restartMihomo,
   startMihomo,
   stopMihomo,
@@ -27,34 +30,47 @@ import {
   listSubscriptions,
   previewSubscriptionUpdate,
 } from '../ops/subscription.js';
-import { checkLatestRelease, rollbackKernelBinary, runKernelUpdate } from '../ops/updater.js';
+import { checkLatestRelease, rollbackKernelBinary, runKernelUpdate, type UpdateProgressEvent } from '../ops/updater.js';
 
 export function registerOpsRoutes(app: FastifyInstance): void {
+  type Handler = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
+  type Listener = (event: UpdateProgressEvent) => void;
+  type Job = { id: string; latest?: UpdateProgressEvent; listeners: Set<Listener> };
+  let job: Job | undefined;
+  let busy = false;
+  const conflict = (reply: FastifyReply) => reply.code(409).send({ error: '已有运维任务正在执行' });
+  const exclusive = (handler: Handler) => async (req: FastifyRequest, reply: FastifyReply) => {
+    if (busy) return conflict(reply);
+    busy = true;
+    try { return await handler(req, reply); }
+    finally { busy = false; }
+  };
+
   // Process status & lifecycle
   app.get('/api/ops/status', async () => {
     return getProcessStatus();
   });
 
-  app.post('/api/ops/start', async () => {
+  app.post('/api/ops/start', exclusive(async () => {
     return startMihomo();
-  });
+  }));
 
-  app.post('/api/ops/stop', async () => {
+  app.post('/api/ops/stop', exclusive(async () => {
     return stopMihomo();
-  });
+  }));
 
-  app.post('/api/ops/restart', async (req) => {
+  app.post('/api/ops/restart', exclusive(async (req) => {
     const body = (req.body || {}) as { flushCache?: boolean };
     return restartMihomo({ flushCache: Boolean(body.flushCache) });
-  });
+  }));
 
-  app.post('/api/ops/reload', async () => {
+  app.post('/api/ops/reload', exclusive(async () => {
     return hotReloadConfig();
-  });
+  }));
 
-  app.post('/api/ops/flush-cache', async () => {
+  app.post('/api/ops/flush-cache', exclusive(async () => {
     return flushCacheFiles();
-  });
+  }));
 
   // Runtime log tail & SSE stream
   app.get('/api/ops/runtime-log', async (req) => {
@@ -65,60 +81,60 @@ export function registerOpsRoutes(app: FastifyInstance): void {
   });
 
   app.get('/api/ops/runtime-log/stream', async (req, reply) => {
-    reply.raw.writeHead(200, {
+    const logPath = path.join(config.mihomoDir, 'runtime.log');
+    const initial = await runtimeLogSnapshot(120, true);
+    reply.hijack();
+    const stream = reply.raw;
+    if (stream.destroyed) return;
+    stream.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
       Connection: 'keep-alive',
     });
-
-    const logPath = path.join(config.mihomoDir, 'runtime.log');
-    const initial = await readRuntimeLogTail(120);
-    reply.raw.write(`event: init\ndata: ${JSON.stringify({ lines: initial })}\n\n`);
-
-    let lastSize = 0;
-    try {
-      const st = await fs.stat(logPath);
-      lastSize = st.size;
-    } catch {
-      lastSize = 0;
-    }
-
+    stream.write(`event: init\ndata: ${JSON.stringify({ lines: initial.lines })}\n\n`);
+    let { size: offset, ino } = initial;
+    let reading = false;
+    const decoder = new StringDecoder('utf8');
+    let partial = decoder.write(initial.pending);
     const timer = setInterval(async () => {
+      if (reading || stream.writableNeedDrain || stream.destroyed) return;
+      reading = true;
       try {
-        const st = await fs.stat(logPath);
-        if (st.size < lastSize) {
-          lastSize = 0; // log truncated/rotated
-        }
-        if (st.size > lastSize) {
-          const handle = await fs.open(logPath, 'r');
-          try {
-            const len = st.size - lastSize;
-            const buf = Buffer.alloc(len);
-            await handle.read(buf, 0, len, lastSize);
-            lastSize = st.size;
-            const chunk = buf.toString('utf8');
-            const newLines = chunk.split(/\r?\n/).filter((l) => l.length > 0);
-            if (newLines.length > 0) {
-              reply.raw.write(`event: lines\ndata: ${JSON.stringify({ lines: newLines })}\n\n`);
-            }
-          } finally {
-            await handle.close();
+        const file = await fs.open(logPath, 'r');
+        try {
+          const st = await file.stat();
+          if (st.ino !== ino || st.size < offset) {
+            offset = 0;
+            ino = st.ino;
+            partial = '';
+            decoder.end();
           }
+          if (st.size <= offset) return;
+          const len = Math.min(65536, st.size - offset);
+          const { bytesRead, buffer } = await file.read(Buffer.alloc(len), 0, len, offset);
+          offset += bytesRead;
+          const lines = (partial + decoder.write(buffer.subarray(0, bytesRead))).split(/\r?\n/);
+          partial = lines.pop() || '';
+          if (partial.length >= 65536) { lines.push(partial); partial = ''; }
+          if (lines.length && !stream.destroyed) {
+            stream.write(`event: lines\ndata: ${JSON.stringify({ lines })}\n\n`);
+          }
+        } finally {
+          await file.close();
         }
       } catch {
-        // file may not exist yet
+        // Log may be absent during rotation.
+      } finally {
+        reading = false;
       }
     }, 800);
-
     const heartbeat = setInterval(() => {
-      reply.raw.write(': keepalive\n\n');
+      if (!stream.writableNeedDrain) stream.write(': keepalive\n\n');
     }, 15000);
-
-    req.raw.on('close', () => {
+    stream.once('close', () => {
       clearInterval(timer);
       clearInterval(heartbeat);
     });
-    return reply;
   });
 
   // Config YAML editor, validation, diff & backups
@@ -136,7 +152,7 @@ export function registerOpsRoutes(app: FastifyInstance): void {
     return computeConfigDiff(typeof body.content === 'string' ? body.content : '');
   });
 
-  app.put('/api/ops/config', async (req, reply) => {
+  app.put('/api/ops/config', exclusive(async (req, reply) => {
     const body = (req.body || {}) as {
       content?: string;
       reloadMode?: 'none' | 'hot' | 'restart';
@@ -152,7 +168,7 @@ export function registerOpsRoutes(app: FastifyInstance): void {
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   app.get('/api/ops/config/backups', async () => {
     return { backups: await listConfigBackups() };
@@ -168,7 +184,7 @@ export function registerOpsRoutes(app: FastifyInstance): void {
     }
   });
 
-  app.post('/api/ops/config/backups/:name/restore', async (req, reply) => {
+  app.post('/api/ops/config/backups/:name/restore', exclusive(async (req, reply) => {
     const { name } = req.params as { name: string };
     const body = (req.body || {}) as { reloadMode?: 'none' | 'hot' | 'restart' };
     try {
@@ -176,44 +192,45 @@ export function registerOpsRoutes(app: FastifyInstance): void {
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   // Subscriptions management
   app.get('/api/ops/subscriptions', async () => {
     return { subscriptions: await listSubscriptions() };
   });
 
-  app.post('/api/ops/subscriptions', async (req, reply) => {
+  app.post('/api/ops/subscriptions', exclusive(async (req, reply) => {
     const body = (req.body || {}) as { name?: string; url?: string };
     try {
       return await addSubscription(body.name || '', body.url || '');
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
-  app.delete('/api/ops/subscriptions/:id', async (req, reply) => {
+  app.delete('/api/ops/subscriptions/:id', exclusive(async (req, reply) => {
     const { id } = req.params as { id: string };
     try {
       return await deleteSubscription(id);
     } catch (err) {
       return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
-  app.post('/api/ops/subscriptions/preview', async (req, reply) => {
+  app.post('/api/ops/subscriptions/preview', exclusive(async (req, reply) => {
     const body = (req.body || {}) as { id?: string; url?: string };
     try {
       return await previewSubscriptionUpdate(body);
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
-  app.post('/api/ops/subscriptions/apply', async (req, reply) => {
+  app.post('/api/ops/subscriptions/apply', exclusive(async (req, reply) => {
     const body = (req.body || {}) as {
       id?: string;
       url?: string;
+      digest?: string;
       reloadMode?: 'hot' | 'restart' | 'none';
     };
     try {
@@ -221,7 +238,7 @@ export function registerOpsRoutes(app: FastifyInstance): void {
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   // Kernel Updater
   app.get('/api/ops/update/check', async (_req, reply) => {
@@ -232,31 +249,50 @@ export function registerOpsRoutes(app: FastifyInstance): void {
     }
   });
 
-  app.get('/api/ops/update/stream', async (req, reply) => {
-    const q = (req.query || {}) as { version?: string };
-    reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-    });
-
-    await runKernelUpdate((ev) => {
-      if (!reply.raw.writableEnded) {
-        reply.raw.write(`event: progress\ndata: ${JSON.stringify(ev)}\n\n`);
-      }
-    }, q.version);
-
-    if (!reply.raw.writableEnded) {
-      reply.raw.end();
+  app.post('/api/ops/update', async (req, reply) => {
+    if (busy) return conflict(reply);
+    const { version } = (req.body || {}) as { version?: string };
+    if (version !== undefined && (typeof version !== 'string' || !/^v\d+\.\d+\.\d+$/.test(version))) {
+      return reply.code(400).send({ error: '非法版本号格式' });
     }
-    return reply;
+    const current: Job = { id: randomUUID(), listeners: new Set() };
+    job = current;
+    busy = true;
+    void runKernelUpdate((event) => {
+      current.latest = event;
+      for (const notify of current.listeners) notify(event);
+    }, version).finally(() => { busy = false; });
+    return reply.code(202).send({ id: current.id });
   });
 
-  app.post('/api/ops/update/rollback', async (_req, reply) => {
+  // A retrying EventSource only observes the last job, never starts a new one.
+  app.get('/api/ops/update/stream', async (req, reply) => {
+    const current = job;
+    if (!current || (req.query as { id?: string }).id !== current.id) {
+      return reply.code(404).send({ error: '未找到更新任务' });
+    }
+    reply.hijack();
+    const stream = reply.raw;
+    stream.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'X-Accel-Buffering': 'no',
+    });
+    const send: Listener = (event) => {
+      if (stream.destroyed || stream.writableEnded) return;
+      stream.write(`event: progress\ndata: ${JSON.stringify(event)}\n\n`);
+      if (event.stage === 'done' || event.stage === 'error') stream.end();
+    };
+    current.listeners.add(send);
+    stream.once('close', () => current.listeners.delete(send));
+    if (current.latest) send(current.latest);
+  });
+
+  app.post('/api/ops/update/rollback', exclusive(async (_req, reply) => {
     try {
       return await rollbackKernelBinary();
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 }

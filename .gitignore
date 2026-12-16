@@ -11,6 +11,8 @@
 /runtime.log
 /rule_provider/
 /backups/
+.mihomo-studio/
+.mihomo-update-*/
 socat.sh
 
 # Node / Build / Env

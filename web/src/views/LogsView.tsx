@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Pause, Play, Search, Terminal, Trash2 } from 'lucide-react';
-import { buildSseUrl, buildWsUrl } from '../lib/api';
+import { buildSseUrl, connectWs } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import type { LogEntry } from '../types/mihomo';
 
@@ -28,31 +28,26 @@ export const LogsView: React.FC = () => {
   pausedRef.current = paused;
   const idCounter = useRef(1);
 
+  const [offline, setOffline] = useState(false);
   useEffect(() => {
     if (source !== 'api') return;
-    const ws = new WebSocket(buildWsUrl(`/mihomo/logs?level=${streamLevel}`));
-    ws.onmessage = (ev) => {
-      if (pausedRef.current) return;
-      try {
-        const parsed = JSON.parse(ev.data) as { type?: string; payload?: string };
-        if (!parsed.payload) return;
-        const entry: LogEntry = {
-          id: idCounter.current++,
-          type: (parsed.type as LogEntry['type']) || 'info',
-          payload: parsed.payload,
-          time: new Date().toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US', { hour12: false }),
-        };
-        setApiLogs((prev) => [entry, ...prev].slice(0, 600));
-      } catch {
-        // ignore
-      }
-    };
-    return () => ws.close();
+    return connectWs<Partial<LogEntry>>(`/mihomo/logs?level=${streamLevel}`, (parsed) => {
+      if (pausedRef.current || !parsed?.payload) return;
+      const entry: LogEntry = {
+        id: idCounter.current++,
+        type: (parsed.type as LogEntry['type']) || 'info',
+        payload: parsed.payload,
+        time: new Date().toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US', { hour12: false }),
+      };
+      setApiLogs((prev) => [entry, ...prev].slice(0, 600));
+    }, setOffline);
   }, [source, streamLevel, lang]);
 
   useEffect(() => {
     if (source !== 'runtime') return;
     const es = new EventSource(buildSseUrl('/api/ops/runtime-log/stream'));
+    es.onopen = () => setOffline(false);
+    es.onerror = () => setOffline(true);
     es.addEventListener('init', (ev) => {
       try {
         const data = JSON.parse((ev as MessageEvent).data) as { lines: string[] };
@@ -104,6 +99,7 @@ export const LogsView: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      {offline && <p role="status" className="text-xs text-amber-500">{t('stream.offline')}</p>}
       <div className="bento-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex p-1 rounded-xl bg-[var(--bg-subtle)]">

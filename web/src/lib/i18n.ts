@@ -57,6 +57,8 @@ const zh = {
   'auth.submit': '解锁控制台',
   'auth.verifying': '验证中...',
   'auth.failed': '认证失败',
+  'auth.unavailable': '无法确认鉴权状态和运行环境，已暂停运维操作。',
+  'stream.offline': '连接已断开，正在重连。当前显示上次收到的数据。',
 
   // Command Palette
   'cmd.placeholder': '搜索页面、节点名称或快捷运维指令...',
@@ -384,6 +386,8 @@ const en: Record<MessageKey, string> = {
   'auth.submit': 'Unlock Studio',
   'auth.verifying': 'Verifying...',
   'auth.failed': 'Authentication failed',
+  'auth.unavailable': 'Cannot verify access or runtime environment. Operations are disabled.',
+  'stream.offline': 'Disconnected. Reconnecting… Showing the last received data.',
 
   // Command Palette
   'cmd.placeholder': 'Search pages, proxy nodes, or quick commands...',

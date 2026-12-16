@@ -3,6 +3,7 @@ export type NavView = 'overview' | 'proxies' | 'connections' | 'rules' | 'logs' 
 export type ProxyMode = 'rule' | 'global' | 'direct';
 
 export interface AuthStatus {
+  instanceId: string;
   enabled: boolean;
   authenticated: boolean;
   opsMode: 'sandbox' | 'production';

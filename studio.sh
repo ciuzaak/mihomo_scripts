@@ -17,12 +17,13 @@ Mihomo Studio 管理脚本
   ./studio.sh build               重新构建前端与后端
 
 常用环境变量:
+  HOST=127.0.0.1                  监听地址，非回环地址必须配置 PANEL_SECRET
   PORT=9099                       监听端口
   MIHOMO_API_URL=http://127.0.0.1:9090
   MIHOMO_SECRET=""                Mihomo API 密钥（如 config.yaml 中配置了 secret）
   MIHOMO_DIR=/root/mihomo         生产模式下管理的 Mihomo 目录
   MIHOMO_LINK="https://..."       默认订阅链接
-  PANEL_SECRET=""                 可选：开启 Web 控制台访问密码保护
+  PANEL_SECRET=""                 控制台访问密钥，远程访问时必填
 EOF
 }
 

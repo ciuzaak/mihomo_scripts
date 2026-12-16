@@ -14,16 +14,17 @@ import type {
   UpdateProgressEvent,
 } from '../types/mihomo';
 
-let panelToken = localStorage.getItem('mihomo-studio-token') || '';
+// Drop credentials left by older builds. The browser now uses only the HttpOnly cookie.
+try { localStorage.removeItem('mihomo-studio-token'); } catch { /* storage unavailable */ }
 
-export function setPanelToken(token: string) {
-  panelToken = token;
-  if (token) localStorage.setItem('mihomo-studio-token', token);
-  else localStorage.removeItem('mihomo-studio-token');
+// Public server generation marker, independent of authentication.
+let instanceId: string | undefined;
+export function bindInstance(id: string) {
+  instanceId = id;
 }
 
-export function getPanelToken(): string {
-  return panelToken;
+function invalidateSession() {
+  window.dispatchEvent(new Event('studio-session-invalid'));
 }
 
 export class ApiError extends Error {
@@ -41,8 +42,8 @@ export class ApiError extends Error {
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers || {});
-  if (panelToken) {
-    headers.set('Authorization', `Bearer ${panelToken}`);
+  if (instanceId && !url.startsWith('/api/auth/')) {
+    headers.set('X-Studio-Instance', instanceId);
   }
   if (init?.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -68,6 +69,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const obj = (data || {}) as Record<string, unknown>;
+    if (obj.instanceChanged || obj.authRequired) invalidateSession();
     const genericHttpError =
       typeof obj.error === 'string' &&
       (obj.error === 'Internal Server Error' || obj.error === 'Bad Request');
@@ -88,21 +90,63 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export function buildWsUrl(path: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = new URL(path, `${proto}//${window.location.host}`);
-  if (panelToken) url.searchParams.set('token', panelToken);
   return url.toString();
+}
+
+let checkingSession: Promise<void> | undefined;
+function verifySession() {
+  checkingSession ??= authApi.status().then((status) => {
+    if (status.instanceId !== instanceId || !status.authenticated) invalidateSession();
+  }).catch(() => {
+    // The server can still be restarting. A later retry will check again.
+  }).finally(() => { checkingSession = undefined; });
+}
+
+export function connectWs<T>(
+  path: string,
+  onMessage: (data: T) => void,
+  onOffline?: (offline: boolean) => void,
+): () => void {
+  let socket: WebSocket;
+  let retry: number | undefined;
+  function connect() {
+    socket = new WebSocket(buildWsUrl(path));
+    socket.onmessage = (ev) => {
+      let data;
+      try { data = JSON.parse(ev.data); } catch { return; }
+      if (data?.__proxyError) {
+        onOffline?.(true);
+        return;
+      }
+      onOffline?.(false);
+      onMessage(data);
+    };
+    socket.onclose = () => {
+      onOffline?.(true);
+      retry = window.setTimeout(() => {
+        verifySession();
+        connect();
+      }, 3000);
+    };
+  }
+  connect();
+  return () => {
+    window.clearTimeout(retry);
+    socket.onclose = socket.onmessage = null;
+    socket.close();
+  };
 }
 
 export function buildSseUrl(path: string): string {
   const url = new URL(path, window.location.origin);
-  if (panelToken) url.searchParams.set('token', panelToken);
   return url.toString();
 }
 
 // Auth
 export const authApi = {
-  status: () => request<AuthStatus>('/api/auth/status'),
+  status: () => request<AuthStatus>('/api/auth/status', { signal: AbortSignal.timeout(10000) }),
   login: (secret: string) =>
-    request<{ ok: boolean; token?: string }>('/api/auth/login', {
+    request<{ ok: boolean }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ secret }),
     }),
@@ -206,11 +250,12 @@ export const opsApi = {
       validation: { valid: boolean; error?: string; stats?: { proxies: number; proxyGroups: number; rules: number } };
       diff: { patch: string; addedLines: number; removedLines: number; changed: boolean };
       size: number;
+      digest: string;
     }>('/api/ops/subscriptions/preview', {
       method: 'POST',
       body: JSON.stringify(target),
     }),
-  applySubscription: (target: { id?: string; url?: string; reloadMode?: 'hot' | 'restart' | 'none' }) =>
+  applySubscription: (target: { digest: string; id?: string; url?: string; reloadMode?: 'hot' | 'restart' | 'none' }) =>
     request<{ ok: boolean; backupName: string | null; reloadMessage?: string }>('/api/ops/subscriptions/apply', {
       method: 'POST',
       body: JSON.stringify(target),
@@ -224,22 +269,33 @@ export const opsApi = {
     onEvent: (ev: UpdateProgressEvent) => void,
     version?: string,
   ): (() => void) => {
-    const query = version ? `?version=${encodeURIComponent(version)}` : '';
-    const es = new EventSource(buildSseUrl(`/api/ops/update/stream${query}`));
-    es.addEventListener('progress', (e) => {
-      try {
-        const parsed = JSON.parse((e as MessageEvent).data) as UpdateProgressEvent;
-        onEvent(parsed);
-        if (parsed.stage === 'done' || parsed.stage === 'error') {
-          es.close();
-        }
-      } catch {
-        // ignore
-      }
-    });
-    es.onerror = () => {
-      es.close();
+    let closed = false;
+    let es: EventSource | undefined;
+    const stop = () => {
+      closed = true;
+      es?.close();
     };
-    return () => es.close();
+    const fail = (message: string) => {
+      if (closed) return;
+      stop();
+      onEvent({ stage: 'error', percent: 0, message });
+    };
+    void request<{ id: string }>('/api/ops/update', {
+      method: 'POST',
+      body: JSON.stringify({ version }),
+    }).then(({ id }) => {
+      if (closed) return;
+      es = new EventSource(buildSseUrl(`/api/ops/update/stream?id=${encodeURIComponent(id)}`));
+      es.addEventListener('progress', (e) => {
+        if (closed) return;
+        const event = JSON.parse((e as MessageEvent).data) as UpdateProgressEvent;
+        if (event.stage === 'done' || event.stage === 'error') stop();
+        onEvent(event);
+      });
+      es.onerror = () => {
+        if (es?.readyState === EventSource.CLOSED) fail('更新进度连接中断，请检查内核状态');
+      };
+    }).catch((err) => fail(String(err)));
+    return stop;
   },
 };

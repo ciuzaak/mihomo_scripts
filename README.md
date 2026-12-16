@@ -30,12 +30,12 @@ npm run build
 ### 2. 安全沙箱模式试运行（推荐首次体验）
 默认启动为 `OPS_MODE=sandbox` 且开启 `READ_ONLY_PROXY=true`：
 - 可安全查看实时 Mihomo 的节点、连接、规则、流量和日志（只读保护拦截任何可能中断当前网络的写操作）。
-- 所有服务端启停、清缓存、配置编辑、内核升级仅作用于独立沙箱目录 `/tmp/mihomo-sandbox`，**对宿主真实 `/root/mihomo` 零影响**。
+- 所有服务端启停、清缓存、配置编辑、内核升级仅作用于独立沙箱目录 `~/.mihomo-studio/sandbox`（可用 `SANDBOX_DIR` 指定私有目录，Linux 下需当前用户所有、权限 `0700`，禁止符号链接），**对宿主真实 `/root/mihomo` 零影响**。
 
 ```bash
 chmod +x studio.sh
 ./studio.sh start-sandbox
-# 访问 http://<服务器IP>:9099
+# 访问 http://127.0.0.1:9099
 ```
 
 ### 3. 正式切换为生产模式
@@ -45,10 +45,34 @@ chmod +x studio.sh
 export MIHOMO_DIR="/root/mihomo"
 export MIHOMO_API_URL="http://127.0.0.1:9090"
 export MIHOMO_LINK="https://..."         # 可选：自动导入默认订阅
-export PANEL_SECRET="your-strong-secret" # 建议外网暴露时开启访问鉴权
+# 默认仅监听 127.0.0.1，远程监听时必须设置密钥
+read -rs -p '面板密钥 ' PANEL_SECRET
+export PANEL_SECRET
+# export HOST=0.0.0.0
 export PORT=9099
 
 ./studio.sh start-prod
+```
+
+远程使用建议通过 SSH 隧道或 HTTPS 反向代理访问。反向代理需保留浏览器的 Host（含非默认端口），支持 WebSocket 升级，并关闭 SSE 缓冲。浏览器通过同源 HttpOnly Cookie 访问，脚本可使用 Authorization Bearer 请求头。URL 中的 token 不再用于鉴权。
+
+### 运维接口变更
+
+- 提交升级使用 `POST /api/ops/update`，请求体为 `{}` 或含 `version` 的 JSON。收到 202 后，用返回的 `id` 订阅 `GET /api/ops/update/stream?id=...`。进度仅保留当前或最后一次任务，断开连接不会取消任务。运维操作冲突时返回 409。
+- 先调用 `POST /api/ops/subscriptions/preview`，再将返回的 `digest` 与原订阅 ID 或 URL 一并提交给 `POST /api/ops/subscriptions/apply`。订阅源、远端内容、本地配置或服务实例变化后需要重新预览。环境订阅只保留在内存中。
+- 浏览器的写操作须通过 `X-Studio-Instance` 携带 `/api/auth/status` 返回的 `instanceId`。切换实例后刷新页面，确认环境再执行操作。该标识只用于检测切换，不能代替鉴权。
+- 生产环境下，配置在替换前通过 Mihomo 的 `-t` 校验。启用了 HTTP 控制器的内核启动后会检查 API 就绪状态，请同步配置 `MIHOMO_API_URL` 与 `MIHOMO_SECRET`。未启用 HTTP 控制器时仅检查进程能否持续运行两秒。升级和回退需要预留同一文件系统下的暂存及备份空间。请只启动一个 Studio 实例管理同一目录，操作期间避免同时执行 CLI 修改该目录。
+
+### 回归测试
+
+使用 Node.js 22.15+ 或 24。完整进程测试需 Linux、Bash、可执行的临时目录及 C 编译器 `cc`。测试会创建临时目录和模拟内核，不需要真实 Mihomo 或订阅。
+
+```bash
+npm test
+npm run typecheck
+npm run build
+# 运行构建产物的浏览器回归，默认使用本机 Chrome，可指定 Chromium 或 Edge 的可执行文件
+BROWSER_PATH=/usr/bin/chromium npm run test:browser
 ```
 
 ## 原有 CLI 脚本

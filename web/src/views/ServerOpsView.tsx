@@ -146,6 +146,7 @@ export const ServerOpsView: React.FC = () => {
   const [newSubUrl, setNewSubUrl] = useState('');
   const [subPreview, setSubPreview] = useState<{
     subId: string;
+    digest: string;
     patch: string;
     added: number;
     removed: number;
@@ -257,11 +258,13 @@ export const ServerOpsView: React.FC = () => {
   };
 
   const handlePreviewSub = async (subId: string) => {
+    setSubPreview(null);
     setBusy(`preview-${subId}`);
     try {
       const res = await opsApi.previewSubscription({ id: subId });
       setSubPreview({
         subId,
+        digest: res.digest,
         patch: res.diff.patch,
         added: res.diff.addedLines,
         removed: res.diff.removedLines,
@@ -281,10 +284,15 @@ export const ServerOpsView: React.FC = () => {
   };
 
   const handleStartKernelUpdate = () => {
-    updateCleanupRef.current?.();
+    if (busy || updateCleanupRef.current) return;
+    setBusy('update');
     setUpdateProgress({ stage: 'checking', percent: 3, message: 'Connecting...' });
     updateCleanupRef.current = opsApi.streamKernelUpdate((ev) => {
       setUpdateProgress(ev);
+      if (ev.stage === 'done' || ev.stage === 'error') {
+        updateCleanupRef.current = null;
+        setBusy(null);
+      }
       if (ev.stage === 'done') {
         pushToast({ kind: 'success', title: t('ops.updateDone'), detail: ev.message });
         void refreshStatus();
@@ -621,15 +629,17 @@ export const ServerOpsView: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      disabled={busy !== null}
+                      disabled={busy !== null || !subPreview?.valid || subPreview.subId !== s.id}
                       onClick={() =>
                         runOp(`apply-${s.id}`, async () => {
-                          const res = await opsApi.applySubscription({ id: s.id, reloadMode: 'hot' });
+                          if (!subPreview?.valid || subPreview.subId !== s.id) throw new Error(t('ops.subPreview'));
+                          setSubPreview(null);
+                          const res = await opsApi.applySubscription({ id: s.id, digest: subPreview.digest, reloadMode: 'hot' });
                           await loadSubscriptions();
                           return t('ops.subApplied', { bak: res.backupName || 'bak' });
                         })
                       }
-                      className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       {t('ops.subApply')}
                     </button>
@@ -752,6 +762,8 @@ export const ServerOpsView: React.FC = () => {
               holdingLabel={t('ops.upgradeHold')}
               variant="primary"
               icon={<CloudDownload className="w-3.5 h-3.5" />}
+              loading={busy === 'update'}
+              disabled={busy !== null}
               onConfirm={handleStartKernelUpdate}
             />
 
@@ -761,6 +773,7 @@ export const ServerOpsView: React.FC = () => {
                 holdingLabel={t('ops.rollbackHold')}
                 variant="warning"
                 loading={busy === 'rollback'}
+                disabled={busy !== null}
                 icon={<RotateCcw className="w-3.5 h-3.5" />}
                 onConfirm={() =>
                   runOp('rollback', async () => (await opsApi.rollbackKernel()).message)
