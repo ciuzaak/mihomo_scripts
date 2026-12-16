@@ -11,8 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import { HoldToConfirm } from '../components/HoldToConfirm';
+import { ProxyAvatar } from '../components/ProxyAvatar';
 import { buildWsUrl, mihomoApi } from '../lib/api';
-import { formatBytes, formatRelativeTime, formatSpeed } from '../lib/format';
+import { formatBytes, formatRelativeTime, formatSpeed, stripLeadingEmoji } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { ConnectionItem, ConnectionsPayload } from '../types/mihomo';
 
@@ -20,7 +22,8 @@ type SortField = 'downloadSpeed' | 'uploadSpeed' | 'total' | 'start' | 'host';
 type BreakdownMode = 'host' | 'proxy' | 'rule';
 
 export const ConnectionsView: React.FC = () => {
-  const { pushToast } = useAppStore();
+  const { proxies, pushToast } = useAppStore();
+  const { lang, t } = useI18n();
   const [activeConns, setActiveConns] = useState<ConnectionItem[]>([]);
   const [closedConns, setClosedConns] = useState<ConnectionItem[]>([]);
   const [tab, setTab] = useState<'active' | 'closed'>('active');
@@ -59,7 +62,6 @@ export const ConnectionsView: React.FC = () => {
           return item;
         });
 
-        // Detect closed connections
         const newlyClosed: ConnectionItem[] = [];
         for (const [id, oldConn] of prevMap.entries()) {
           if (!nextMap.has(id)) {
@@ -146,12 +148,12 @@ export const ConnectionsView: React.FC = () => {
     e.stopPropagation();
     try {
       await mihomoApi.closeConnection(id);
-      pushToast({ kind: 'success', title: '连接已断开' });
+      pushToast({ kind: 'success', title: t('conn.closedOne') });
       if (selectedConn?.id === id) setSelectedConn(null);
     } catch (err) {
       pushToast({
         kind: 'warning',
-        title: '无法断开连接',
+        title: t('conn.closeOneFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -160,12 +162,12 @@ export const ConnectionsView: React.FC = () => {
   const handleCloseAll = async () => {
     try {
       await mihomoApi.closeAllConnections();
-      pushToast({ kind: 'success', title: '已关闭全部活跃连接' });
+      pushToast({ kind: 'success', title: t('conn.closedAll') });
       setSelectedConn(null);
     } catch (err) {
       pushToast({
         kind: 'warning',
-        title: '无法关闭全部连接',
+        title: t('conn.closeAllFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -187,7 +189,7 @@ export const ConnectionsView: React.FC = () => {
                     : 'text-[var(--text-secondary)]'
                 }`}
               >
-                活跃 ({activeConns.length})
+                {t('conn.active', { n: activeConns.length })}
               </button>
               <button
                 type="button"
@@ -198,7 +200,7 @@ export const ConnectionsView: React.FC = () => {
                     : 'text-[var(--text-secondary)]'
                 }`}
               >
-                已关闭 ({closedConns.length})
+                {t('conn.closed', { n: closedConns.length })}
               </button>
             </div>
 
@@ -212,7 +214,7 @@ export const ConnectionsView: React.FC = () => {
               }`}
             >
               {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-              <span>{paused ? '恢复实时流' : '暂停画面'}</span>
+              <span>{paused ? t('conn.resume') : t('conn.pause')}</span>
             </button>
 
             <button
@@ -225,13 +227,13 @@ export const ConnectionsView: React.FC = () => {
               }`}
             >
               <BarChart3 className="w-3.5 h-3.5" />
-              <span>流量排行</span>
+              <span>{t('conn.stats')}</span>
             </button>
           </div>
 
           <HoldToConfirm
-            label="长按断开全部"
-            holdingLabel="蓄力断开全部连接..."
+            label={t('conn.closeAll')}
+            holdingLabel={t('conn.closeAllHold')}
             variant="danger"
             icon={<Trash2 className="w-3.5 h-3.5" />}
             onConfirm={handleCloseAll}
@@ -244,7 +246,7 @@ export const ConnectionsView: React.FC = () => {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索域名、IP、规则、出口节点或进程..."
+              placeholder={t('conn.searchPlaceholder')}
               className="flex-1 bg-transparent text-xs outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             />
           </div>
@@ -271,11 +273,11 @@ export const ConnectionsView: React.FC = () => {
             onChange={(e) => setSortField(e.target.value as SortField)}
             className="px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none cursor-pointer"
           >
-            <option value="downloadSpeed">按下载速率</option>
-            <option value="uploadSpeed">按上传速率</option>
-            <option value="total">按累计流量</option>
-            <option value="start">按建立时间</option>
-            <option value="host">按目标域名</option>
+            <option value="downloadSpeed">{t('conn.sortDown')}</option>
+            <option value="uploadSpeed">{t('conn.sortUp')}</option>
+            <option value="total">{t('conn.sortTotal')}</option>
+            <option value="start">{t('conn.sortStart')}</option>
+            <option value="host">{t('conn.sortHost')}</option>
           </select>
         </div>
       </div>
@@ -291,13 +293,13 @@ export const ConnectionsView: React.FC = () => {
           >
             <div className="bento-card p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[var(--text-primary)]">Top 流量分布</span>
+                <span className="text-xs font-bold text-[var(--text-primary)]">{t('conn.topTitle')}</span>
                 <div className="inline-flex p-0.5 rounded-lg bg-[var(--bg-subtle)] text-[11px]">
                   {(
                     [
-                      ['host', '域名'],
-                      ['proxy', '出口节点'],
-                      ['rule', '命中规则'],
+                      ['host', t('conn.topHost')],
+                      ['proxy', t('conn.topProxy')],
+                      ['rule', t('conn.topRule')],
                     ] as const
                   ).map(([k, lbl]) => (
                     <button
@@ -318,11 +320,16 @@ export const ConnectionsView: React.FC = () => {
               <div className="space-y-2">
                 {breakdown.map((row) => (
                   <div key={row.label} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="truncate font-medium text-[var(--text-primary)] max-w-[72%]">
-                        {row.label}
+                    <div className="flex items-center justify-between text-xs gap-2">
+                      <span className="inline-flex items-center gap-1.5 truncate font-medium text-[var(--text-primary)] max-w-[72%]">
+                        {breakdownMode === 'proxy' && (
+                          <ProxyAvatar name={row.label} icon={proxies[row.label]?.icon} size="xs" />
+                        )}
+                        <span className="truncate">
+                          {breakdownMode === 'proxy' ? stripLeadingEmoji(row.label) : row.label}
+                        </span>
                       </span>
-                      <span className="font-mono-num text-[var(--text-secondary)]">
+                      <span className="font-mono-num text-[var(--text-secondary)] shrink-0">
                         {formatBytes(row.bytes)}
                       </span>
                     </div>
@@ -335,7 +342,7 @@ export const ConnectionsView: React.FC = () => {
                   </div>
                 ))}
                 {breakdown.length === 0 && (
-                  <div className="text-xs text-[var(--text-muted)] py-2">暂无流量统计</div>
+                  <div className="text-xs text-[var(--text-muted)] py-2">{t('conn.noStats')}</div>
                 )}
               </div>
             </div>
@@ -348,17 +355,19 @@ export const ConnectionsView: React.FC = () => {
         <div ref={parentRef} className="h-[560px] overflow-y-auto">
           {filtered.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
-              暂无符合条件的连接
+              {t('conn.empty')}
             </div>
           ) : (
-            <div
-              style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }}
-            >
+            <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }}>
               {rowVirtualizer.getVirtualItems().map((vRow) => {
                 const conn = filtered[vRow.index];
                 const host =
                   conn.metadata.host || conn.metadata.sniffHost || conn.metadata.destinationIP;
-                const chain = [...conn.chains].reverse().join(' → ');
+                const exitNode = conn.chains[0] || 'DIRECT';
+                const chain = [...conn.chains]
+                  .reverse()
+                  .map((c) => stripLeadingEmoji(c))
+                  .join(' → ');
 
                 return (
                   <div
@@ -374,30 +383,33 @@ export const ConnectionsView: React.FC = () => {
                     }}
                     className="px-4 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono-num font-bold uppercase ${
-                            conn.metadata.network === 'tcp'
-                              ? 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-300'
-                              : 'bg-cyan-500/12 text-cyan-600 dark:text-cyan-300'
-                          }`}
-                        >
-                          {conn.metadata.network}
-                        </span>
-                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                          {host}:{conn.metadata.destinationPort}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] mt-1 truncate">
-                        <span className="truncate text-indigo-500 dark:text-indigo-300 font-medium">
-                          {chain}
-                        </span>
-                        <span>·</span>
-                        <span className="truncate">
-                          {conn.rule}
-                          {conn.rulePayload ? `(${conn.rulePayload})` : ''}
-                        </span>
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <ProxyAvatar name={exitNode} icon={proxies[exitNode]?.icon} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono-num font-bold uppercase ${
+                              conn.metadata.network === 'tcp'
+                                ? 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-300'
+                                : 'bg-cyan-500/12 text-cyan-600 dark:text-cyan-300'
+                            }`}
+                          >
+                            {conn.metadata.network}
+                          </span>
+                          <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                            {host}:{conn.metadata.destinationPort}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] mt-1 truncate">
+                          <span className="truncate text-indigo-500 dark:text-indigo-300 font-medium">
+                            {chain}
+                          </span>
+                          <span>·</span>
+                          <span className="truncate">
+                            {conn.rule}
+                            {conn.rulePayload ? `(${conn.rulePayload})` : ''}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -425,7 +437,7 @@ export const ConnectionsView: React.FC = () => {
                         type="button"
                         onClick={(e) => void handleCloseOne(e, conn.id)}
                         className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0"
-                        title="断开此连接"
+                        title={t('conn.closeOneTitle')}
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -457,7 +469,7 @@ export const ConnectionsView: React.FC = () => {
               className="w-full max-w-md h-full bg-[var(--bg-surface-strong)] border-l border-[var(--border-subtle)] p-5 overflow-y-auto space-y-5 shadow-2xl"
             >
               <div className="flex items-center justify-between">
-                <h3 className="font-display font-bold text-base">连接详情</h3>
+                <h3 className="font-display font-bold text-base">{t('conn.detailTitle')}</h3>
                 <button
                   type="button"
                   onClick={() => setSelectedConn(null)}
@@ -467,14 +479,14 @@ export const ConnectionsView: React.FC = () => {
                 </button>
               </div>
 
-              {/* Proxy Chain Breadcrumb */}
               <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] space-y-2">
-                <div className="text-[11px] font-medium text-[var(--text-muted)]">代理转发链</div>
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">{t('conn.chain')}</div>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
                   {[...selectedConn.chains].reverse().map((node, i, arr) => (
                     <React.Fragment key={`${node}-${i}`}>
-                      <span className="px-2 py-1 rounded-lg bg-[var(--bg-surface-strong)] border border-[var(--border-subtle)]">
-                        {node}
+                      <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--bg-surface-strong)] border border-[var(--border-subtle)]">
+                        <ProxyAvatar name={node} icon={proxies[node]?.icon} size="xs" />
+                        <span>{stripLeadingEmoji(node)}</span>
                       </span>
                       {i < arr.length - 1 && <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />}
                     </React.Fragment>
@@ -484,16 +496,28 @@ export const ConnectionsView: React.FC = () => {
 
               <div className="space-y-2.5 text-xs">
                 {[
-                  ['目标主机', selectedConn.metadata.host || '--'],
-                  ['嗅探域名', selectedConn.metadata.sniffHost || '--'],
-                  ['目标地址', `${selectedConn.metadata.destinationIP || '--'}:${selectedConn.metadata.destinationPort}`],
-                  ['来源地址', `${selectedConn.metadata.sourceIP}:${selectedConn.metadata.sourcePort}`],
-                  ['入站类型', `${selectedConn.metadata.type} (${selectedConn.metadata.network.toUpperCase()})`],
-                  ['命中规则', `${selectedConn.rule}${selectedConn.rulePayload ? ` → ${selectedConn.rulePayload}` : ''}`],
-                  ['本地进程', selectedConn.metadata.process || '--'],
-                  ['建立时间', formatRelativeTime(selectedConn.start)],
-                  ['累计下行 / 上行', `${formatBytes(selectedConn.download)} / ${formatBytes(selectedConn.upload)}`],
-                  ['连接 ID', selectedConn.id],
+                  [t('conn.meta.host'), selectedConn.metadata.host || '--'],
+                  [t('conn.meta.sniff'), selectedConn.metadata.sniffHost || '--'],
+                  [
+                    t('conn.meta.dest'),
+                    `${selectedConn.metadata.destinationIP || '--'}:${selectedConn.metadata.destinationPort}`,
+                  ],
+                  [t('conn.meta.src'), `${selectedConn.metadata.sourceIP}:${selectedConn.metadata.sourcePort}`],
+                  [
+                    t('conn.meta.inbound'),
+                    `${selectedConn.metadata.type} (${selectedConn.metadata.network.toUpperCase()})`,
+                  ],
+                  [
+                    t('conn.meta.rule'),
+                    `${selectedConn.rule}${selectedConn.rulePayload ? ` → ${selectedConn.rulePayload}` : ''}`,
+                  ],
+                  [t('conn.meta.proc'), selectedConn.metadata.process || '--'],
+                  [t('conn.meta.start'), formatRelativeTime(selectedConn.start, lang)],
+                  [
+                    t('conn.meta.traffic'),
+                    `${formatBytes(selectedConn.download)} / ${formatBytes(selectedConn.upload)}`,
+                  ],
+                  [t('conn.meta.id'), selectedConn.id],
                 ].map(([label, value]) => (
                   <div
                     key={label}
@@ -513,7 +537,7 @@ export const ConnectionsView: React.FC = () => {
                   onClick={(e) => void handleCloseOne(e, selectedConn.id)}
                   className="w-full py-2.5 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-semibold cursor-pointer"
                 >
-                  断开此连接
+                  {t('conn.closeBtn')}
                 </button>
               )}
             </motion.div>

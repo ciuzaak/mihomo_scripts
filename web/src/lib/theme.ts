@@ -1,34 +1,62 @@
-export type ThemeMode = 'light' | 'dark';
+export type ThemePreference = 'light' | 'dark' | 'system';
+export type ResolvedTheme = 'light' | 'dark';
 
 const STORAGE_KEY = 'mihomo-studio-theme';
 
-export function getInitialTheme(): ThemeMode {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved === 'light' || saved === 'dark') return saved;
+export function getSystemTheme(): ResolvedTheme {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-export function applyThemeImmediate(theme: ThemeMode): void {
+export function getInitialThemePreference(): ThemePreference {
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+  return 'system';
+}
+
+export function resolveTheme(pref: ThemePreference): ResolvedTheme {
+  return pref === 'system' ? getSystemTheme() : pref;
+}
+
+export function applyThemeImmediate(pref: ThemePreference): ResolvedTheme {
+  const resolved = resolveTheme(pref);
   const root = document.documentElement;
-  if (theme === 'dark') root.classList.add('dark');
+  if (resolved === 'dark') root.classList.add('dark');
   else root.classList.remove('dark');
-  localStorage.setItem(STORAGE_KEY, theme);
+  localStorage.setItem(STORAGE_KEY, pref);
+  return resolved;
+}
+
+export function subscribeSystemTheme(onChange: (resolved: ResolvedTheme) => void): () => void {
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const handler = (e: MediaQueryListEvent) => {
+    onChange(e.matches ? 'dark' : 'light');
+  };
+  mq.addEventListener('change', handler);
+  return () => mq.removeEventListener('change', handler);
 }
 
 /**
  * Circular ripple transition using View Transitions API when supported.
  */
-export function toggleThemeWithRipple(
-  nextTheme: ThemeMode,
+export function setThemeWithRipple(
+  nextPref: ThemePreference,
   event?: { clientX: number; clientY: number },
-): void {
+): ResolvedTheme {
+  const prevResolved: ResolvedTheme = document.documentElement.classList.contains('dark')
+    ? 'dark'
+    : 'light';
+  const nextResolved = resolveTheme(nextPref);
+
   const doc = document as Document & {
     startViewTransition?: (cb: () => void) => { ready: Promise<void> };
   };
 
-  if (!doc.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    applyThemeImmediate(nextTheme);
-    return;
+  if (
+    prevResolved === nextResolved ||
+    !doc.startViewTransition ||
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return applyThemeImmediate(nextPref);
   }
 
   const x = event?.clientX ?? window.innerWidth / 2;
@@ -39,7 +67,7 @@ export function toggleThemeWithRipple(
   );
 
   const transition = doc.startViewTransition(() => {
-    applyThemeImmediate(nextTheme);
+    applyThemeImmediate(nextPref);
   });
 
   transition.ready
@@ -58,4 +86,6 @@ export function toggleThemeWithRipple(
     .catch(() => {
       // ignore transition interruption
     });
+
+  return nextResolved;
 }

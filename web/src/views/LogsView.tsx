@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Pause, Play, Search, Terminal, Trash2 } from 'lucide-react';
 import { buildSseUrl, buildWsUrl } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 import type { LogEntry } from '../types/mihomo';
 
 type LogSource = 'api' | 'runtime';
@@ -14,6 +15,7 @@ const LEVEL_STYLES: Record<string, string> = {
 };
 
 export const LogsView: React.FC = () => {
+  const { lang, t } = useI18n();
   const [source, setSource] = useState<LogSource>('api');
   const [apiLogs, setApiLogs] = useState<LogEntry[]>([]);
   const [runtimeLogs, setRuntimeLogs] = useState<string[]>([]);
@@ -26,7 +28,6 @@ export const LogsView: React.FC = () => {
   pausedRef.current = paused;
   const idCounter = useRef(1);
 
-  // Mihomo WebSocket live logs
   useEffect(() => {
     if (source !== 'api') return;
     const ws = new WebSocket(buildWsUrl(`/mihomo/logs?level=${streamLevel}`));
@@ -39,7 +40,7 @@ export const LogsView: React.FC = () => {
           id: idCounter.current++,
           type: (parsed.type as LogEntry['type']) || 'info',
           payload: parsed.payload,
-          time: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+          time: new Date().toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US', { hour12: false }),
         };
         setApiLogs((prev) => [entry, ...prev].slice(0, 600));
       } catch {
@@ -47,9 +48,8 @@ export const LogsView: React.FC = () => {
       }
     };
     return () => ws.close();
-  }, [source, streamLevel]);
+  }, [source, streamLevel, lang]);
 
-  // Host runtime.log SSE stream
   useEffect(() => {
     if (source !== 'runtime') return;
     const es = new EventSource(buildSseUrl('/api/ops/runtime-log/stream'));
@@ -116,7 +116,7 @@ export const LogsView: React.FC = () => {
                   : 'text-[var(--text-secondary)]'
               }`}
             >
-              Mihomo API 实时流
+              {t('logs.sourceApi')}
             </button>
             <button
               type="button"
@@ -127,7 +127,7 @@ export const LogsView: React.FC = () => {
                   : 'text-[var(--text-secondary)]'
               }`}
             >
-              宿主机 runtime.log
+              {t('logs.sourceRuntime')}
             </button>
           </div>
 
@@ -137,12 +137,11 @@ export const LogsView: React.FC = () => {
                 value={streamLevel}
                 onChange={(e) => setStreamLevel(e.target.value as typeof streamLevel)}
                 className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-mono-num outline-none cursor-pointer"
-                title="订阅的最低日志级别"
               >
-                <option value="debug">订阅: debug</option>
-                <option value="info">订阅: info</option>
-                <option value="warning">订阅: warning</option>
-                <option value="error">订阅: error</option>
+                <option value="debug">{t('logs.subLevel', { lvl: 'debug' })}</option>
+                <option value="info">{t('logs.subLevel', { lvl: 'info' })}</option>
+                <option value="warning">{t('logs.subLevel', { lvl: 'warning' })}</option>
+                <option value="error">{t('logs.subLevel', { lvl: 'error' })}</option>
               </select>
             )}
 
@@ -156,14 +155,14 @@ export const LogsView: React.FC = () => {
               }`}
             >
               {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-              <span>{paused ? '继续' : '暂停'}</span>
+              <span>{paused ? t('logs.resume') : t('logs.pause')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => (source === 'api' ? setApiLogs([]) : setRuntimeLogs([]))}
               className="p-2 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-rose-500 cursor-pointer"
-              title="清空显示"
+              title={t('logs.clear')}
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -172,7 +171,7 @@ export const LogsView: React.FC = () => {
               type="button"
               onClick={handleExport}
               className="p-2 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-indigo-500 cursor-pointer"
-              title="导出日志"
+              title={t('logs.export')}
             >
               <Download className="w-3.5 h-3.5" />
             </button>
@@ -185,7 +184,7 @@ export const LogsView: React.FC = () => {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="过滤日志关键词..."
+              placeholder={t('logs.searchPlaceholder')}
               className="flex-1 bg-transparent text-xs outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             />
           </div>
@@ -211,7 +210,6 @@ export const LogsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Console Output */}
       <div className="bento-card-strong overflow-hidden">
         <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] font-mono-num text-[var(--text-muted)]">
           <span className="flex items-center gap-1.5">
@@ -219,7 +217,9 @@ export const LogsView: React.FC = () => {
             {source === 'api' ? 'ws://mihomo/logs' : 'sse://ops/runtime-log/stream'}
           </span>
           <span>
-            {source === 'api' ? `${filteredApiLogs.length} 条` : `${filteredRuntimeLogs.length} 行`}
+            {source === 'api'
+              ? t('logs.countEntries', { n: filteredApiLogs.length })
+              : t('logs.countLines', { n: filteredRuntimeLogs.length })}
           </span>
         </div>
 
@@ -227,7 +227,7 @@ export const LogsView: React.FC = () => {
           {source === 'api' ? (
             filteredApiLogs.length === 0 ? (
               <div className="h-full flex items-center justify-center text-[var(--text-muted)]">
-                等待 Mihomo 实时日志流入...
+                {t('logs.waitingApi')}
               </div>
             ) : (
               filteredApiLogs.map((l) => (
@@ -253,7 +253,7 @@ export const LogsView: React.FC = () => {
             )
           ) : filteredRuntimeLogs.length === 0 ? (
             <div className="h-full flex items-center justify-center text-[var(--text-muted)]">
-              runtime.log 暂无内容
+              {t('logs.emptyRuntime')}
             </div>
           ) : (
             filteredRuntimeLogs.map((line, idx) => (

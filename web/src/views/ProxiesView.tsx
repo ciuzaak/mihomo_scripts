@@ -10,15 +10,17 @@ import {
   Star,
   Zap,
 } from 'lucide-react';
+import { ProxyAvatar } from '../components/ProxyAvatar';
 import { mihomoApi } from '../lib/api';
 import {
-  extractNodeFlag,
   formatBytes,
   formatExpireDays,
   formatRelativeTime,
   getLatencyColor,
   getLatestDelay,
+  stripLeadingEmoji,
 } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { ProxyProvider } from '../types/mihomo';
 
@@ -36,6 +38,7 @@ export const ProxiesView: React.FC = () => {
     setDelayTestUrl,
     pushToast,
   } = useAppStore();
+  const { lang, t } = useI18n();
 
   const [activeGroupName, setActiveGroupName] = useState<string>('');
   const [search, setSearch] = useState('');
@@ -63,7 +66,7 @@ export const ProxiesView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: 'error',
-        title: '获取节点列表失败',
+        title: t('proxies.fetchFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -77,7 +80,6 @@ export const ProxiesView: React.FC = () => {
     const all = Object.values(proxies).filter(
       (p) => GROUP_TYPES.has(p.type) && Array.isArray(p.all) && p.all.length > 0 && !p.hidden,
     );
-    // Order by GLOBAL group order if available, keeping GLOBAL at end
     const globalOrder = proxies['GLOBAL']?.all || [];
     return all.sort((a, b) => {
       if (a.name === 'GLOBAL') return 1;
@@ -141,7 +143,7 @@ export const ProxiesView: React.FC = () => {
         return db - da;
       });
     } else if (sortBy === 'name') {
-      list.sort((a, b) => a.name.localeCompare(b.name));
+      list.sort((a, b) => stripLeadingEmoji(a.name).localeCompare(stripLeadingEmoji(b.name)));
     }
 
     return list;
@@ -152,8 +154,8 @@ export const ProxiesView: React.FC = () => {
     if (activeGroup.type !== 'Selector') {
       pushToast({
         kind: 'info',
-        title: `「${activeGroup.name}」为自动策略组 (${activeGroup.type})`,
-        detail: '只有 Selector 类型分组支持手动指定节点',
+        title: t('proxies.autoGroupInfo', { name: activeGroup.name, type: activeGroup.type }),
+        detail: t('proxies.autoGroupHint'),
       });
       return;
     }
@@ -161,11 +163,14 @@ export const ProxiesView: React.FC = () => {
       await mihomoApi.selectProxy(activeGroup.name, nodeName);
       const refreshed = await mihomoApi.proxies();
       setProxies(refreshed.proxies);
-      pushToast({ kind: 'success', title: `已切换「${activeGroup.name}」→ ${nodeName}` });
+      pushToast({
+        kind: 'success',
+        title: t('proxies.switched', { group: activeGroup.name, node: nodeName }),
+      });
     } catch (err) {
       pushToast({
         kind: 'warning',
-        title: '无法切换节点',
+        title: t('proxies.switchFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -184,7 +189,6 @@ export const ProxiesView: React.FC = () => {
     }
   };
 
-  // Latency Race! Tests whole group and triggers spring reorder when sorting by latency
   const handleGroupRace = async () => {
     if (!activeGroup || racingGroup) return;
     setRacingGroup(true);
@@ -201,15 +205,15 @@ export const ProxiesView: React.FC = () => {
       const aliveCount = Object.values(res).filter((d) => d > 0).length;
       pushToast({
         kind: 'success',
-        title: `「${activeGroup.name}」竞速测速完成`,
-        detail: `${aliveCount} / ${(activeGroup.all || []).length} 个节点可用`,
+        title: t('proxies.raceDone', { group: activeGroup.name }),
+        detail: t('proxies.raceDetail', { alive: aliveCount, total: (activeGroup.all || []).length }),
       });
       const refreshed = await mihomoApi.proxies();
       setProxies(refreshed.proxies);
     } catch (err) {
       pushToast({
         kind: 'error',
-        title: '测速失败',
+        title: t('proxies.raceFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -220,12 +224,12 @@ export const ProxiesView: React.FC = () => {
   const handleUpdateProvider = async (name: string) => {
     try {
       await mihomoApi.updateProxyProvider(name);
-      pushToast({ kind: 'success', title: `代理集合「${name}」已更新` });
+      pushToast({ kind: 'success', title: t('proxies.providerUpdated', { name }) });
       void loadProxiesAndProviders();
     } catch (err) {
       pushToast({
         kind: 'warning',
-        title: '更新代理集合失败',
+        title: t('proxies.providerFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -233,17 +237,18 @@ export const ProxiesView: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Group Tabs Strip */}
+      {/* Group Tabs Strip with Native Mihomo Icon & Emoji Support */}
       <div className="bento-card p-3">
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {groups.map((g) => {
             const active = g.name === activeGroupName;
+            const currentSub = g.now ? stripLeadingEmoji(g.now) : g.type;
             return (
               <button
                 key={g.name}
                 type="button"
                 onClick={() => setActiveGroupName(g.name)}
-                className={`relative shrink-0 px-3.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                className={`relative shrink-0 px-3 py-2 rounded-xl text-left transition-colors cursor-pointer flex items-center gap-2.5 ${
                   active
                     ? 'text-indigo-600 dark:text-indigo-200'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
@@ -256,14 +261,19 @@ export const ProxiesView: React.FC = () => {
                     className="absolute inset-0 rounded-xl bg-indigo-500/12 dark:bg-indigo-500/20 border border-indigo-500/25"
                   />
                 )}
-                <div className="relative z-10 flex items-center gap-2">
-                  <span className="text-xs font-bold">{g.name}</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-subtle)]">
-                    {g.all?.length || 0}
-                  </span>
-                </div>
-                <div className="relative z-10 text-[10px] opacity-80 truncate max-w-[140px] mt-0.5">
-                  {g.now || g.type}
+                <ProxyAvatar name={g.name} icon={g.icon} size="md" className="relative z-10" />
+                <div className="relative z-10 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold truncate max-w-[120px]">
+                      {stripLeadingEmoji(g.name)}
+                    </span>
+                    <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-subtle)]">
+                      {g.all?.length || 0}
+                    </span>
+                  </div>
+                  <div className="text-[10px] opacity-80 truncate max-w-[140px] mt-0.5">
+                    {currentSub}
+                  </div>
                 </div>
               </button>
             );
@@ -280,7 +290,7 @@ export const ProxiesView: React.FC = () => {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="筛选节点名或协议 (VLESS/Trojan)..."
+                placeholder={t('proxies.searchPlaceholder')}
                 className="flex-1 bg-transparent text-xs outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
             </div>
@@ -290,10 +300,10 @@ export const ProxiesView: React.FC = () => {
               onChange={(e) => setSortBy(e.target.value as SortKey)}
               className="px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none cursor-pointer"
             >
-              <option value="default">默认排序</option>
-              <option value="delay-asc">延迟由低到高</option>
-              <option value="delay-desc">延迟由高到低</option>
-              <option value="name">按名称排序</option>
+              <option value="default">{t('proxies.sortDefault')}</option>
+              <option value="delay-asc">{t('proxies.sortDelayAsc')}</option>
+              <option value="delay-desc">{t('proxies.sortDelayDesc')}</option>
+              <option value="name">{t('proxies.sortName')}</option>
             </select>
           </div>
 
@@ -308,7 +318,7 @@ export const ProxiesView: React.FC = () => {
               }`}
             >
               <EyeOff className="w-3.5 h-3.5" />
-              <span>隐藏超时</span>
+              <span>{t('proxies.hideTimeout')}</span>
             </button>
 
             <button
@@ -321,7 +331,7 @@ export const ProxiesView: React.FC = () => {
               }`}
             >
               <Star className="w-3.5 h-3.5" />
-              <span>仅收藏</span>
+              <span>{t('proxies.onlyFav')}</span>
             </button>
 
             {providers.length > 0 && (
@@ -330,7 +340,7 @@ export const ProxiesView: React.FC = () => {
                 onClick={() => setShowProviders((v) => !v)}
                 className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               >
-                <span>代理集合 ({providers.length})</span>
+                <span>{t('proxies.providers', { n: providers.length })}</span>
               </button>
             )}
 
@@ -338,7 +348,7 @@ export const ProxiesView: React.FC = () => {
               type="button"
               onClick={() => setShowUrlEdit((v) => !v)}
               className="p-2 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              title="设置测速 URL"
+              title={t('proxies.testUrlTitle')}
             >
               <Settings2 className="w-3.5 h-3.5" />
             </button>
@@ -351,14 +361,14 @@ export const ProxiesView: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 text-white text-xs font-semibold shadow-md shadow-indigo-500/25 hover:brightness-105 transition cursor-pointer disabled:opacity-60"
             >
               <Gauge className={`w-3.5 h-3.5 ${racingGroup ? 'animate-spin' : ''}`} />
-              <span>{racingGroup ? '竞速测速中...' : '一键竞速测速'}</span>
+              <span>{racingGroup ? t('proxies.racing') : t('proxies.raceBtn')}</span>
             </motion.button>
           </div>
         </div>
 
         {showUrlEdit && (
           <div className="flex items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
-            <span className="text-[11px] text-[var(--text-muted)] shrink-0">测速地址:</span>
+            <span className="text-[11px] text-[var(--text-muted)] shrink-0">{t('proxies.testUrl')}</span>
             <input
               value={urlDraft}
               onChange={(e) => setUrlDraft(e.target.value)}
@@ -369,11 +379,11 @@ export const ProxiesView: React.FC = () => {
               onClick={() => {
                 setDelayTestUrl(urlDraft.trim() || 'https://www.gstatic.com/generate_204');
                 setShowUrlEdit(false);
-                pushToast({ kind: 'success', title: '测速 URL 已保存' });
+                pushToast({ kind: 'success', title: t('proxies.testUrlSaved') });
               }}
               className="px-3 py-1.5 rounded-lg bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
             >
-              保存
+              {t('proxies.save')}
             </button>
           </div>
         )}
@@ -394,7 +404,10 @@ export const ProxiesView: React.FC = () => {
                   <div>
                     <div className="font-semibold text-sm text-[var(--text-primary)]">{prov.name}</div>
                     <div className="text-[11px] text-[var(--text-muted)]">
-                      {prov.proxies.length} 个节点 · 更新于 {formatRelativeTime(prov.updatedAt)}
+                      {t('proxies.providerNodes', {
+                        n: prov.proxies.length,
+                        time: formatRelativeTime(prov.updatedAt, lang),
+                      })}
                     </div>
                   </div>
                   <button
@@ -403,7 +416,7 @@ export const ProxiesView: React.FC = () => {
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--bg-subtle)] hover:bg-indigo-500/14 text-xs font-medium cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>更新</span>
+                    <span>{t('proxies.update')}</span>
                   </button>
                 </div>
 
@@ -411,9 +424,12 @@ export const ProxiesView: React.FC = () => {
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-[11px] font-mono-num text-[var(--text-secondary)]">
                       <span>
-                        已用 {formatBytes(used)} / {formatBytes(total)}
+                        {t('proxies.providerQuota', {
+                          used: formatBytes(used),
+                          total: formatBytes(total),
+                        })}
                       </span>
-                      <span>{formatExpireDays(info?.Expire)}</span>
+                      <span>{formatExpireDays(info?.Expire, lang)}</span>
                     </div>
                     <div className="h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
                       <div
@@ -434,8 +450,7 @@ export const ProxiesView: React.FC = () => {
         {displayedNodes.map(({ name, node, delay }) => {
           const isSelected = activeGroup?.now === name;
           const isFav = favorites.includes(name);
-          const lat = getLatencyColor(delay);
-          const flag = extractNodeFlag(name);
+          const lat = getLatencyColor(delay, lang);
           const isPinging = testingNode === name || racingGroup;
 
           return (
@@ -451,11 +466,11 @@ export const ProxiesView: React.FC = () => {
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-lg leading-none shrink-0">{flag}</span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ProxyAvatar name={name} icon={node?.icon} size="md" />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[var(--text-primary)] truncate" title={name}>
-                      {name}
+                      {stripLeadingEmoji(name)}
                     </div>
                     <div className="flex items-center gap-1.5 mt-1">
                       <span className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[10px] font-mono-num text-[var(--text-secondary)]">
@@ -468,7 +483,7 @@ export const ProxiesView: React.FC = () => {
                       )}
                       {node?.now && (
                         <span className="text-[10px] text-[var(--text-muted)] truncate max-w-[100px]">
-                          → {node.now}
+                          → {stripLeadingEmoji(node.now)}
                         </span>
                       )}
                     </div>
@@ -487,7 +502,7 @@ export const ProxiesView: React.FC = () => {
                         ? 'text-amber-400'
                         : 'text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:text-amber-400'
                     }`}
-                    title="收藏节点"
+                    title={t('proxies.favTitle')}
                   >
                     <Star className="w-3.5 h-3.5" fill={isFav ? 'currentColor' : 'none'} />
                   </button>
@@ -504,17 +519,17 @@ export const ProxiesView: React.FC = () => {
                   type="button"
                   onClick={(e) => void handleTestSingle(e, name)}
                   className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-mono-num font-medium transition-colors cursor-pointer ${lat.bg} ${lat.text}`}
-                  title="点击单独测速"
+                  title={t('proxies.pingTitle')}
                 >
                   <span
                     className={`w-1.5 h-1.5 rounded-full ${lat.dot} ${isPinging ? 'animate-ping' : ''}`}
                   />
-                  <span>{isPinging ? '测速中...' : lat.label}</span>
+                  <span>{isPinging ? t('proxies.pinging') : lat.label}</span>
                 </button>
 
                 <span className="text-[10px] text-[var(--text-muted)] opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
                   <Zap className="w-3 h-3" />
-                  {isSelected ? '当前激活' : '点击切换'}
+                  {isSelected ? t('proxies.activeNow') : t('proxies.clickSwitch')}
                 </span>
               </div>
             </motion.div>
@@ -524,7 +539,7 @@ export const ProxiesView: React.FC = () => {
 
       {displayedNodes.length === 0 && (
         <div className="bento-card p-12 text-center text-xs text-[var(--text-muted)]">
-          当前筛选条件下没有匹配的节点
+          {t('proxies.empty')}
         </div>
       )}
     </div>

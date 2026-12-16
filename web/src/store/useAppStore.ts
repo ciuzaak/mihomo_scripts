@@ -1,4 +1,11 @@
 import { create } from 'zustand';
+import { getInitialLang, persistLang, type Lang } from '../lib/i18n';
+import {
+  getInitialThemePreference,
+  resolveTheme,
+  type ResolvedTheme,
+  type ThemePreference,
+} from '../lib/theme';
 import type {
   AuthStatus,
   MihomoConfig,
@@ -9,7 +16,6 @@ import type {
   ProxyNode,
   TrafficPoint,
 } from '../types/mihomo';
-import { getInitialTheme, type ThemeMode } from '../lib/theme';
 
 export interface ToastItem {
   id: string;
@@ -22,8 +28,13 @@ interface AppState {
   view: NavView;
   setView: (v: NavView) => void;
 
-  theme: ThemeMode;
-  setTheme: (t: ThemeMode) => void;
+  lang: Lang;
+  setLang: (l: Lang) => void;
+
+  themePreference: ThemePreference;
+  resolvedTheme: ResolvedTheme;
+  setThemePreference: (pref: ThemePreference, resolved?: ResolvedTheme) => void;
+  setResolvedTheme: (resolved: ResolvedTheme) => void;
 
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: (open: boolean) => void;
@@ -85,12 +96,28 @@ function loadFavorites(): string[] {
   }
 }
 
+const initialPref = getInitialThemePreference();
+const initialLang = getInitialLang();
+persistLang(initialLang);
+
 export const useAppStore = create<AppState>((set, get) => ({
   view: 'overview',
   setView: (view) => set({ view }),
 
-  theme: getInitialTheme(),
-  setTheme: (theme) => set({ theme }),
+  lang: initialLang,
+  setLang: (lang) => {
+    persistLang(lang);
+    set({ lang });
+  },
+
+  themePreference: initialPref,
+  resolvedTheme: resolveTheme(initialPref),
+  setThemePreference: (themePreference, resolved) =>
+    set({
+      themePreference,
+      resolvedTheme: resolved ?? resolveTheme(themePreference),
+    }),
+  setResolvedTheme: (resolvedTheme) => set({ resolvedTheme }),
 
   commandPaletteOpen: false,
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),

@@ -7,7 +7,8 @@ import { FloatingDock } from './components/FloatingDock';
 import { ModePill } from './components/ModePill';
 import { ToastStack } from './components/ToastStack';
 import { authApi, buildWsUrl, mihomoApi, opsApi } from './lib/api';
-import { applyThemeImmediate } from './lib/theme';
+import { useI18n, type MessageKey } from './lib/i18n';
+import { applyThemeImmediate, subscribeSystemTheme } from './lib/theme';
 import { useAppStore } from './store/useAppStore';
 import type { ConnectionsPayload, NavView } from './types/mihomo';
 import { ConnectionsView } from './views/ConnectionsView';
@@ -17,19 +18,20 @@ import { ProxiesView } from './views/ProxiesView';
 import { RulesView } from './views/RulesView';
 import { ServerOpsView } from './views/ServerOpsView';
 
-const VIEW_TITLES: Record<NavView, { title: string; subtitle: string }> = {
-  overview: { title: '态势总览', subtitle: '实时流量脉冲、网络拓扑与内核健康态' },
-  proxies: { title: '节点与代理组', subtitle: '并发竞速测速、策略组切换与订阅配额' },
-  connections: { title: '实时连接监控', subtitle: '连接流审计、流量排行与精细化断开控制' },
-  rules: { title: '分流规则与实验室', subtitle: '万级规则检索、规则集合与 DNS 路由推演' },
-  logs: { title: '双源实时日志', subtitle: 'Mihomo 内核 API 日志流与宿主机 runtime.log' },
-  ops: { title: '服务端运维中心', subtitle: '进程生命周期、订阅 Diff 回滚、内核流式升级与配置编辑' },
+const VIEW_TITLE_KEYS: Record<NavView, { title: MessageKey; subtitle: MessageKey }> = {
+  overview: { title: 'view.overview.title', subtitle: 'view.overview.subtitle' },
+  proxies: { title: 'view.proxies.title', subtitle: 'view.proxies.subtitle' },
+  connections: { title: 'view.connections.title', subtitle: 'view.connections.subtitle' },
+  rules: { title: 'view.rules.title', subtitle: 'view.rules.subtitle' },
+  logs: { title: 'view.logs.title', subtitle: 'view.logs.subtitle' },
+  ops: { title: 'view.ops.title', subtitle: 'view.ops.subtitle' },
 };
 
 export const App: React.FC = () => {
   const {
     view,
-    theme,
+    themePreference,
+    setResolvedTheme,
     authStatus,
     setAuthStatus,
     setMihomoVersion,
@@ -42,13 +44,22 @@ export const App: React.FC = () => {
     setCommandPaletteOpen,
     pushToast,
   } = useAppStore();
+  const { t } = useI18n();
 
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
+  // Sync light / dark / system theme & subscribe to OS color scheme changes
   useEffect(() => {
-    applyThemeImmediate(theme);
-  }, [theme]);
+    const resolved = applyThemeImmediate(themePreference);
+    setResolvedTheme(resolved);
+
+    if (themePreference !== 'system') return;
+    return subscribeSystemTheme((nextResolved) => {
+      applyThemeImmediate('system');
+      setResolvedTheme(nextResolved);
+    });
+  }, [themePreference, setResolvedTheme]);
 
   const checkAuth = async () => {
     try {
@@ -96,7 +107,6 @@ export const App: React.FC = () => {
     if (!isAuthed) return;
     void bootstrapData();
 
-    // Open persistent global telemetry WebSockets with automatic reconnect
     let closed = false;
     const sockets: WebSocket[] = [];
 
@@ -148,7 +158,7 @@ export const App: React.FC = () => {
   if (checkingAuth) {
     return (
       <div className="min-h-screen flex items-center justify-center text-xs text-[var(--text-muted)]">
-        正在连接 Mihomo Studio...
+        {t('dock.loading')}
       </div>
     );
   }
@@ -157,7 +167,7 @@ export const App: React.FC = () => {
     return <AuthGate onAuthenticated={() => void checkAuth()} />;
   }
 
-  const meta = VIEW_TITLES[view];
+  const meta = VIEW_TITLE_KEYS[view];
 
   return (
     <div className="min-h-screen relative">
@@ -166,14 +176,13 @@ export const App: React.FC = () => {
       <CommandPalette />
       <ToastStack />
 
-      <main className="relative z-10 lg:pl-[248px] pr-4 pl-4 lg:pr-7 pt-5 pb-24 lg:pb-10 max-w-[1520px] mx-auto">
-        {/* Top Context Bar */}
+      <main className="relative z-10 lg:pl-[254px] pr-4 pl-4 lg:pr-7 pt-5 pb-24 lg:pb-10 max-w-[1520px] mx-auto">
         <header className="flex flex-wrap items-center justify-between gap-4 mb-6">
           <div>
             <h1 className="font-display font-bold text-2xl tracking-tight text-[var(--text-primary)]">
-              {meta.title}
+              {t(meta.title)}
             </h1>
-            <p className="text-xs text-[var(--text-secondary)] mt-0.5">{meta.subtitle}</p>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">{t(meta.subtitle)}</p>
           </div>
 
           <div className="flex items-center gap-2.5">
@@ -183,7 +192,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
               className="lg:hidden p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
-              aria-label="打开快捷指令"
+              aria-label={t('dock.command')}
             >
               <Command className="w-4 h-4" />
             </button>
@@ -192,17 +201,16 @@ export const App: React.FC = () => {
               type="button"
               onClick={async () => {
                 await bootstrapData();
-                pushToast({ kind: 'info', title: '状态已同步刷新' });
+                pushToast({ kind: 'info', title: t('dock.refreshed') });
               }}
               className="p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-indigo-500 transition-colors cursor-pointer"
-              title="刷新全局状态"
+              title={t('dock.refresh')}
             >
               <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </header>
 
-        {/* Active View with Smooth Transition */}
         <AnimatePresence mode="wait">
           <motion.div
             key={view}

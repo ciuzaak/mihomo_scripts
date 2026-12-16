@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
+import { useI18n } from '../lib/i18n';
 
 interface HoldToConfirmProps {
   label: string;
@@ -33,7 +34,7 @@ const VARIANT_STYLES = {
 
 export const HoldToConfirm: React.FC<HoldToConfirmProps> = ({
   label,
-  holdingLabel = '继续按住确认...',
+  holdingLabel,
   durationMs = 1100,
   variant = 'danger',
   icon,
@@ -42,6 +43,7 @@ export const HoldToConfirm: React.FC<HoldToConfirmProps> = ({
   onConfirm,
   className = '',
 }) => {
+  const { t } = useI18n();
   const [holding, setHolding] = useState(false);
   const [progress, setProgress] = useState(0);
   const rafRef = useRef<number | null>(null);
@@ -101,9 +103,8 @@ export const HoldToConfirm: React.FC<HoldToConfirmProps> = ({
       onPointerCancel={stopHolding}
       whileTap={disabled || loading ? undefined : { scale: 0.97 }}
       className={`relative overflow-hidden select-none inline-flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${styles.base} ${className}`}
-      title={`按住 ${(durationMs / 1000).toFixed(1)} 秒执行`}
+      title={t('hold.tip', { sec: (durationMs / 1000).toFixed(1) })}
     >
-      {/* Animated fill sweep */}
       <span
         className={`pointer-events-none absolute inset-y-0 left-0 ${styles.fill}`}
         style={{ width: `${progress * 100}%` }}
@@ -136,7 +137,7 @@ export const HoldToConfirm: React.FC<HoldToConfirmProps> = ({
         ) : (
           icon && <span className="shrink-0">{icon}</span>
         )}
-        <span>{loading ? '执行中...' : holding ? holdingLabel : label}</span>
+        <span>{loading ? t('hold.running') : holding ? (holdingLabel || t('hold.default')) : label}</span>
       </span>
     </motion.button>
   );

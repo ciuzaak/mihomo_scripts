@@ -2,12 +2,14 @@ import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { KeyRound, ShieldCheck } from 'lucide-react';
 import { authApi, setPanelToken } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 
 interface AuthGateProps {
   onAuthenticated: () => void;
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
+  const { t } = useI18n();
   const [secret, setSecret] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -22,7 +24,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
       if (res.token) setPanelToken(res.token);
       onAuthenticated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '认证失败');
+      setError(err instanceof Error ? err.message : t('auth.failed'));
     } finally {
       setLoading(false);
     }
@@ -45,12 +47,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
             <h1 className="font-display font-bold text-lg text-[var(--text-primary)]">
               Mihomo Studio
             </h1>
-            <p className="text-xs text-[var(--text-secondary)]">此控制台已开启访问密钥保护</p>
+            <p className="text-xs text-[var(--text-secondary)]">{t('auth.subtitle')}</p>
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-[var(--text-secondary)]">访问密钥 (PANEL_SECRET)</label>
+          <label className="text-xs font-medium text-[var(--text-secondary)]">{t('auth.label')}</label>
           <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] focus-within:border-indigo-500/50">
             <KeyRound className="w-4 h-4 text-[var(--text-muted)]" />
             <input
@@ -58,7 +60,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
               autoFocus
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
-              placeholder="输入访问密钥..."
+              placeholder={t('auth.placeholder')}
               className="flex-1 bg-transparent text-sm outline-none text-[var(--text-primary)]"
             />
           </div>
@@ -70,7 +72,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
           disabled={loading || !secret.trim()}
           className="w-full py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer"
         >
-          {loading ? '验证中...' : '解锁控制台'}
+          {loading ? t('auth.verifying') : t('auth.submit')}
         </button>
       </motion.form>
     </div>

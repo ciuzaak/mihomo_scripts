@@ -4,7 +4,9 @@ import {
   Activity,
   Compass,
   Globe,
+  Languages,
   Layers,
+  Monitor,
   Moon,
   Network,
   RefreshCw,
@@ -15,10 +17,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { mihomoApi, opsApi } from '../lib/api';
-import { extractNodeFlag, getLatestDelay } from '../lib/format';
-import { toggleThemeWithRipple } from '../lib/theme';
+import { getLatestDelay, stripLeadingEmoji } from '../lib/format';
+import { useI18n } from '../lib/i18n';
+import { setThemeWithRipple } from '../lib/theme';
 import { useAppStore } from '../store/useAppStore';
 import type { NavView } from '../types/mihomo';
+import { ProxyAvatar } from './ProxyAvatar';
 
 interface ActionItem {
   id: string;
@@ -34,13 +38,13 @@ export const CommandPalette: React.FC = () => {
     commandPaletteOpen,
     setCommandPaletteOpen,
     setView,
-    theme,
-    setTheme,
+    setThemePreference,
     proxies,
     setProxies,
     setProxyMode,
     pushToast,
   } = useAppStore();
+  const { lang, setLang, t } = useI18n();
 
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -66,10 +70,10 @@ export const CommandPalette: React.FC = () => {
   }, [commandPaletteOpen]);
 
   const actions = useMemo<ActionItem[]>(() => {
-    const nav = (id: NavView, label: string, icon: React.ReactNode): ActionItem => ({
+    const nav = (id: NavView, name: string, icon: React.ReactNode): ActionItem => ({
       id: `nav-${id}`,
-      group: '页面导航',
-      label: `前往「${label}」`,
+      group: t('cmd.group.nav'),
+      label: t('cmd.goto', { name }),
       icon,
       run: () => {
         setView(id);
@@ -78,64 +82,64 @@ export const CommandPalette: React.FC = () => {
     });
 
     const list: ActionItem[] = [
-      nav('overview', '态势总览', <Activity className="w-4 h-4" />),
-      nav('proxies', '节点与代理组', <Layers className="w-4 h-4" />),
-      nav('connections', '连接实时监控', <Network className="w-4 h-4" />),
-      nav('rules', '分流规则与路由实验室', <Compass className="w-4 h-4" />),
-      nav('logs', '双源实时日志', <ScrollText className="w-4 h-4" />),
-      nav('ops', '服务端运维中心', <ServerCog className="w-4 h-4" />),
+      nav('overview', t('view.overview.title'), <Activity className="w-4 h-4" />),
+      nav('proxies', t('view.proxies.title'), <Layers className="w-4 h-4" />),
+      nav('connections', t('view.connections.title'), <Network className="w-4 h-4" />),
+      nav('rules', t('view.rules.title'), <Compass className="w-4 h-4" />),
+      nav('logs', t('view.logs.title'), <ScrollText className="w-4 h-4" />),
+      nav('ops', t('view.ops.title'), <ServerCog className="w-4 h-4" />),
       {
         id: 'mode-rule',
-        group: '快捷控制',
-        label: '切换为规则模式 (Rule)',
+        group: t('cmd.group.control'),
+        label: t('cmd.mode.rule'),
         icon: <Compass className="w-4 h-4 text-indigo-500" />,
         run: async () => {
           setCommandPaletteOpen(false);
           try {
             await mihomoApi.patchConfigs({ mode: 'rule' });
             setProxyMode('rule');
-            pushToast({ kind: 'success', title: '已切换为规则模式' });
+            pushToast({ kind: 'success', title: t('mode.switched', { mode: t('mode.rule') }) });
           } catch (err) {
-            pushToast({ kind: 'warning', title: '切换失败', detail: err instanceof Error ? err.message : String(err) });
+            pushToast({ kind: 'warning', title: t('mode.failed'), detail: err instanceof Error ? err.message : String(err) });
           }
         },
       },
       {
         id: 'mode-global',
-        group: '快捷控制',
-        label: '切换为全局模式 (Global)',
+        group: t('cmd.group.control'),
+        label: t('cmd.mode.global'),
         icon: <Globe className="w-4 h-4 text-amber-500" />,
         run: async () => {
           setCommandPaletteOpen(false);
           try {
             await mihomoApi.patchConfigs({ mode: 'global' });
             setProxyMode('global');
-            pushToast({ kind: 'success', title: '已切换为全局模式' });
+            pushToast({ kind: 'success', title: t('mode.switched', { mode: t('mode.global') }) });
           } catch (err) {
-            pushToast({ kind: 'warning', title: '切换失败', detail: err instanceof Error ? err.message : String(err) });
+            pushToast({ kind: 'warning', title: t('mode.failed'), detail: err instanceof Error ? err.message : String(err) });
           }
         },
       },
       {
         id: 'mode-direct',
-        group: '快捷控制',
-        label: '切换为直连模式 (Direct)',
+        group: t('cmd.group.control'),
+        label: t('cmd.mode.direct'),
         icon: <Zap className="w-4 h-4 text-emerald-500" />,
         run: async () => {
           setCommandPaletteOpen(false);
           try {
             await mihomoApi.patchConfigs({ mode: 'direct' });
             setProxyMode('direct');
-            pushToast({ kind: 'success', title: '已切换为直连模式' });
+            pushToast({ kind: 'success', title: t('mode.switched', { mode: t('mode.direct') }) });
           } catch (err) {
-            pushToast({ kind: 'warning', title: '切换失败', detail: err instanceof Error ? err.message : String(err) });
+            pushToast({ kind: 'warning', title: t('mode.failed'), detail: err instanceof Error ? err.message : String(err) });
           }
         },
       },
       {
         id: 'ops-reload',
-        group: '快捷控制',
-        label: '无中断热重载 config.yaml',
+        group: t('cmd.group.control'),
+        label: t('cmd.reload'),
         icon: <RefreshCw className="w-4 h-4 text-cyan-500" />,
         run: async () => {
           setCommandPaletteOpen(false);
@@ -143,46 +147,85 @@ export const CommandPalette: React.FC = () => {
             const res = await opsApi.reload();
             pushToast({ kind: 'success', title: res.message });
           } catch (err) {
-            pushToast({ kind: 'error', title: '热重载失败', detail: err instanceof Error ? err.message : String(err) });
+            pushToast({ kind: 'error', title: t('ops.opFailed'), detail: err instanceof Error ? err.message : String(err) });
           }
         },
       },
       {
-        id: 'toggle-theme',
-        group: '界面外观',
-        label: theme === 'dark' ? '切换为瓷白浅色主题' : '切换为曜黑深色主题',
-        icon: theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-500" />,
+        id: 'theme-light',
+        group: t('cmd.group.appearance'),
+        label: t('cmd.theme.light'),
+        icon: <Sun className="w-4 h-4 text-amber-400" />,
         run: () => {
-          const next = theme === 'dark' ? 'light' : 'dark';
-          setTheme(next);
-          toggleThemeWithRipple(next);
+          const resolved = setThemeWithRipple('light');
+          setThemePreference('light', resolved);
+          setCommandPaletteOpen(false);
+        },
+      },
+      {
+        id: 'theme-dark',
+        group: t('cmd.group.appearance'),
+        label: t('cmd.theme.dark'),
+        icon: <Moon className="w-4 h-4 text-indigo-400" />,
+        run: () => {
+          const resolved = setThemeWithRipple('dark');
+          setThemePreference('dark', resolved);
+          setCommandPaletteOpen(false);
+        },
+      },
+      {
+        id: 'theme-system',
+        group: t('cmd.group.appearance'),
+        label: t('cmd.theme.system'),
+        icon: <Monitor className="w-4 h-4 text-cyan-500" />,
+        run: () => {
+          const resolved = setThemeWithRipple('system');
+          setThemePreference('system', resolved);
+          setCommandPaletteOpen(false);
+        },
+      },
+      {
+        id: 'lang-toggle',
+        group: t('cmd.group.appearance'),
+        label: t('cmd.lang.toggle'),
+        icon: <Languages className="w-4 h-4 text-violet-500" />,
+        run: () => {
+          setLang(lang === 'zh' ? 'en' : 'zh');
           setCommandPaletteOpen(false);
         },
       },
     ];
 
-    // Add quick switch for selector groups & their nodes when typing
-    const selectors = Object.values(proxies).filter((p) => p.type === 'Selector' && Array.isArray(p.all));
-    const primaryGroup = selectors[0];
+    const selectors = Object.values(proxies).filter(
+      (p) => p.type === 'Selector' && Array.isArray(p.all) && p.name !== 'GLOBAL',
+    );
+    const primaryGroup = proxies['Proxy'] || selectors[0];
     if (primaryGroup?.all) {
       for (const nodeName of primaryGroup.all.slice(0, 60)) {
         const node = proxies[nodeName];
         const delay = getLatestDelay(node?.history);
         list.push({
           id: `node-${primaryGroup.name}-${nodeName}`,
-          group: `切换「${primaryGroup.name}」节点`,
-          label: `${extractNodeFlag(nodeName)} ${nodeName}`,
+          group: t('cmd.group.node', { group: primaryGroup.name }),
+          label: stripLeadingEmoji(nodeName),
           hint: delay ? `${delay} ms` : node?.type || '',
-          icon: <Layers className="w-3.5 h-3.5 opacity-70" />,
+          icon: <ProxyAvatar name={nodeName} icon={node?.icon} size="xs" />,
           run: async () => {
             setCommandPaletteOpen(false);
             try {
               await mihomoApi.selectProxy(primaryGroup.name, nodeName);
               const refreshed = await mihomoApi.proxies();
               setProxies(refreshed.proxies);
-              pushToast({ kind: 'success', title: `已切换「${primaryGroup.name}」→ ${nodeName}` });
+              pushToast({
+                kind: 'success',
+                title: t('proxies.switched', { group: primaryGroup.name, node: nodeName }),
+              });
             } catch (err) {
-              pushToast({ kind: 'warning', title: '切换节点失败', detail: err instanceof Error ? err.message : String(err) });
+              pushToast({
+                kind: 'warning',
+                title: t('proxies.switchFailed'),
+                detail: err instanceof Error ? err.message : String(err),
+              });
             }
           },
         });
@@ -190,7 +233,7 @@ export const CommandPalette: React.FC = () => {
     }
 
     return list;
-  }, [proxies, pushToast, setCommandPaletteOpen, setProxies, setProxyMode, setTheme, setView, theme]);
+  }, [proxies, lang, pushToast, setCommandPaletteOpen, setLang, setProxies, setProxyMode, setThemePreference, setView]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -242,7 +285,7 @@ export const CommandPalette: React.FC = () => {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="搜索页面、节点名称或快捷运维指令..."
+                placeholder={t('cmd.placeholder')}
                 className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
               />
               <kbd className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[10px] font-mono-num text-[var(--text-muted)]">
@@ -253,7 +296,7 @@ export const CommandPalette: React.FC = () => {
             <div className="max-h-[360px] overflow-y-auto p-2 space-y-1">
               {filtered.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                  未找到匹配的指令或节点
+                  {t('cmd.empty')}
                 </div>
               ) : (
                 filtered.map((item, idx) => (

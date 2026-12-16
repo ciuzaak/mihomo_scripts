@@ -2,30 +2,31 @@ import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { Compass, Globe, Zap } from 'lucide-react';
 import { mihomoApi } from '../lib/api';
+import { useI18n, type MessageKey } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { ProxyMode } from '../types/mihomo';
 
 const MODES: Array<{
   id: ProxyMode;
-  label: string;
+  labelKey: MessageKey;
   icon: React.ReactNode;
   activeClass: string;
 }> = [
   {
     id: 'rule',
-    label: '规则',
+    labelKey: 'mode.rule',
     icon: <Compass className="w-3.5 h-3.5" />,
     activeClass: 'bg-indigo-500 text-white shadow-md shadow-indigo-500/30',
   },
   {
     id: 'global',
-    label: '全局',
+    labelKey: 'mode.global',
     icon: <Globe className="w-3.5 h-3.5" />,
     activeClass: 'bg-amber-500 text-white shadow-md shadow-amber-500/30',
   },
   {
     id: 'direct',
-    label: '直连',
+    labelKey: 'mode.direct',
     icon: <Zap className="w-3.5 h-3.5" />,
     activeClass: 'bg-emerald-500 text-white shadow-md shadow-emerald-500/30',
   },
@@ -33,6 +34,7 @@ const MODES: Array<{
 
 export const ModePill: React.FC = () => {
   const { proxyMode, setProxyMode, pushToast } = useAppStore();
+  const { t } = useI18n();
   const [switching, setSwitching] = useState(false);
 
   const handleSelect = async (mode: ProxyMode) => {
@@ -41,11 +43,12 @@ export const ModePill: React.FC = () => {
     try {
       await mihomoApi.patchConfigs({ mode });
       setProxyMode(mode);
-      pushToast({ kind: 'success', title: `代理模式已切换为「${MODES.find((m) => m.id === mode)?.label}」` });
+      const item = MODES.find((m) => m.id === mode);
+      pushToast({ kind: 'success', title: t('mode.switched', { mode: item ? t(item.labelKey) : mode }) });
     } catch (err) {
       pushToast({
         kind: 'warning',
-        title: '无法切换代理模式',
+        title: t('mode.failed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -57,7 +60,7 @@ export const ModePill: React.FC = () => {
     <div
       className="inline-flex items-center p-1 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-subtle)]"
       role="radiogroup"
-      aria-label="代理模式"
+      aria-label={t('mode.label')}
     >
       {MODES.map((m) => {
         const active = proxyMode === m.id;
@@ -80,7 +83,7 @@ export const ModePill: React.FC = () => {
             )}
             <span className="relative z-10 flex items-center gap-1.5">
               {m.icon}
-              <span>{m.label}</span>
+              <span>{t(m.labelKey)}</span>
             </span>
           </button>
         );

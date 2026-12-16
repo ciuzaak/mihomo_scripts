@@ -1,13 +1,17 @@
 import React, { useEffect, useRef } from 'react';
-import { formatSpeed } from '../lib/format';
+import { formatSpeed, stripLeadingEmoji } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import type { ProxyMode } from '../types/mihomo';
+import { ProxyAvatar } from './ProxyAvatar';
 
 interface TrafficTopologyProps {
   mode: ProxyMode;
   upSpeed: number;
   downSpeed: number;
   activeGroup: string;
+  activeGroupIcon?: string | null;
   activeNode: string;
+  activeNodeIcon?: string | null;
   activeConnections: number;
   theme: 'light' | 'dark';
 }
@@ -15,7 +19,7 @@ interface TrafficTopologyProps {
 interface Particle {
   t: number;
   speed: number;
-  lane: 0 | 1; // 0 = upper (download), 1 = lower (upload)
+  lane: 0 | 1;
   size: number;
   alpha: number;
 }
@@ -25,13 +29,16 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
   upSpeed,
   downSpeed,
   activeGroup,
+  activeGroupIcon,
   activeNode,
+  activeNodeIcon,
   activeConnections,
   theme,
 }) => {
+  const { t } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const stateRef = useRef({ mode, upSpeed, downSpeed, activeGroup, activeNode, activeConnections, theme });
-  stateRef.current = { mode, upSpeed, downSpeed, activeGroup, activeNode, activeConnections, theme };
+  const stateRef = useRef({ mode, upSpeed, downSpeed, theme });
+  stateRef.current = { mode, upSpeed, downSpeed, theme };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -67,16 +74,16 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
       p1: [number, number],
       p2: [number, number],
       p3: [number, number],
-      t: number,
+      tVal: number,
     ): [number, number] => {
-      const u = 1 - t;
-      const tt = t * t;
+      const u = 1 - tVal;
+      const tt = tVal * tVal;
       const uu = u * u;
       const uuu = uu * u;
-      const ttt = tt * t;
+      const ttt = tt * tVal;
       return [
-        uuu * p0[0] + 3 * uu * t * p1[0] + 3 * u * tt * p2[0] + ttt * p3[0],
-        uuu * p0[1] + 3 * uu * t * p1[1] + 3 * u * tt * p2[1] + ttt * p3[1],
+        uuu * p0[0] + 3 * uu * tVal * p1[0] + 3 * u * tt * p2[0] + ttt * p3[0],
+        uuu * p0[1] + 3 * uu * tVal * p1[1] + 3 * u * tt * p2[1] + ttt * p3[1],
       ];
     };
 
@@ -97,28 +104,26 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
       const secondaryColor =
         curMode === 'direct' ? '#14b8a6' : curMode === 'global' ? '#fb7185' : '#06b6d4';
 
-      const cy = h * 0.52;
+      const cy = h * 0.5;
       const nodes: Array<[number, number]> =
         curMode === 'direct'
           ? [
-              [w * 0.12, cy],
+              [w * 0.16, cy],
               [w * 0.5, cy],
-              [w * 0.88, cy],
+              [w * 0.84, cy],
             ]
           : [
-              [w * 0.1, cy],
-              [w * 0.37, cy],
-              [w * 0.64, cy],
-              [w * 0.9, cy],
+              [w * 0.125, cy],
+              [w * 0.375, cy],
+              [w * 0.625, cy],
+              [w * 0.875, cy],
             ];
 
-      // Draw subtle guide curves between consecutive nodes
       for (let i = 0; i < nodes.length - 1; i++) {
         const a = nodes[i];
         const b = nodes[i + 1];
         const midX = (a[0] + b[0]) / 2;
 
-        // Upper arc (download)
         ctx.beginPath();
         ctx.moveTo(a[0], a[1]);
         ctx.bezierCurveTo(midX, a[1] - 28, midX, b[1] - 28, b[0], b[1]);
@@ -126,7 +131,6 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
         ctx.lineWidth = 1.6;
         ctx.stroke();
 
-        // Lower arc (upload)
         ctx.beginPath();
         ctx.moveTo(a[0], a[1]);
         ctx.bezierCurveTo(midX, a[1] + 28, midX, b[1] + 28, b[0], b[1]);
@@ -135,7 +139,6 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
         ctx.stroke();
       }
 
-      // Compute speed boost (logarithmic so idle is gently alive and bursts feel energetic)
       const downBoost = 1 + Math.min(4.2, Math.log10(Math.max(1, down / 1024 + 1)) * 1.4);
       const upBoost = 1 + Math.min(3.5, Math.log10(Math.max(1, up / 1024 + 1)) * 1.3);
 
@@ -144,7 +147,6 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
         const boost = p.lane === 0 ? downBoost : upBoost;
         p.t = (p.t + p.speed * boost) % 1;
 
-        // Download flows right->left on upper curve; Upload flows left->right on lower curve
         const progress = p.lane === 0 ? 1 - p.t : p.t;
         const scaled = progress * segCount;
         const segIdx = Math.min(segCount - 1, Math.floor(scaled));
@@ -158,14 +160,12 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
 
         const color = p.lane === 0 ? secondaryColor : primaryColor;
 
-        // Soft halo
         ctx.beginPath();
         ctx.arc(px, py, p.size * 2.4, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.globalAlpha = p.alpha * (isDark ? 0.22 : 0.16);
         ctx.fill();
 
-        // Core dot
         ctx.beginPath();
         ctx.arc(px, py, p.size, 0, Math.PI * 2);
         ctx.fillStyle = color;
@@ -174,7 +174,6 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
         ctx.globalAlpha = 1;
       }
 
-      // Draw glowing anchor nodes
       nodes.forEach(([nx, ny], idx) => {
         const isLast = idx === nodes.length - 1;
         const accent = isLast ? secondaryColor : primaryColor;
@@ -203,32 +202,51 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
     };
   }, []);
 
-  const labels =
+  const labels: Array<{
+    title: string;
+    sub: string;
+    avatarName?: string;
+    avatarIcon?: string | null;
+  }> =
     mode === 'direct'
       ? [
-          { title: '入站流量', sub: `${activeConnections} 条活跃连接` },
-          { title: '直连引擎', sub: 'Bypass Proxy' },
-          { title: 'DIRECT', sub: '本地直出' },
+          { title: t('topo.inbound'), sub: t('topo.activeConns', { n: activeConnections }) },
+          { title: t('topo.directEngine'), sub: 'Bypass Proxy' },
+          { title: 'DIRECT', sub: t('topo.directExit'), avatarName: 'DIRECT' },
         ]
       : [
-          { title: '入站流量', sub: `${activeConnections} 条活跃连接` },
-          { title: mode === 'global' ? '全局接管' : '规则 & 嗅探', sub: mode === 'global' ? 'GLOBAL' : 'Sniffer + Rules' },
-          { title: activeGroup || 'Proxy', sub: '策略分组' },
-          { title: activeNode || 'Auto', sub: '当前出口' },
+          { title: t('topo.inbound'), sub: t('topo.activeConns', { n: activeConnections }) },
+          {
+            title: mode === 'global' ? t('topo.globalTakeover') : t('topo.rulesSniffer'),
+            sub: mode === 'global' ? 'GLOBAL' : 'Sniffer + Rules',
+          },
+          {
+            title: stripLeadingEmoji(activeGroup || 'Proxy'),
+            sub: t('topo.group'),
+            avatarName: activeGroup || 'Proxy',
+            avatarIcon: activeGroupIcon,
+          },
+          {
+            title: stripLeadingEmoji(activeNode || 'Auto'),
+            sub: t('topo.exit'),
+            avatarName: activeNode || 'Auto',
+            avatarIcon: activeNodeIcon,
+          },
         ];
 
   return (
-    <div className="relative w-full h-[185px] rounded-2xl overflow-hidden bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
-      {/* Top speed pill legend */}
+    <div className="relative w-full h-[192px] rounded-2xl overflow-hidden bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
       <div className="absolute top-3 left-4 right-4 z-10 flex items-center justify-between text-[11px] font-medium pointer-events-none">
         <div className="flex items-center gap-3">
           <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
             <span className="w-2 h-2 rounded-full bg-cyan-500" />
-            下行 <strong className="font-mono-num text-[var(--text-primary)]">{formatSpeed(downSpeed)}</strong>
+            {t('topo.down')}{' '}
+            <strong className="font-mono-num text-[var(--text-primary)]">{formatSpeed(downSpeed)}</strong>
           </span>
           <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
             <span className="w-2 h-2 rounded-full bg-indigo-500" />
-            上行 <strong className="font-mono-num text-[var(--text-primary)]">{formatSpeed(upSpeed)}</strong>
+            {t('topo.up')}{' '}
+            <strong className="font-mono-num text-[var(--text-primary)]">{formatSpeed(upSpeed)}</strong>
           </span>
         </div>
         <span className="px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
@@ -238,12 +256,21 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
 
       <canvas ref={canvasRef} className="w-full h-full block" />
 
-      {/* Node labels aligned beneath anchor points */}
-      <div className="absolute bottom-2.5 inset-x-3 z-10 grid pointer-events-none" style={{ gridTemplateColumns: `repeat(${labels.length}, minmax(0, 1fr))` }}>
+      <div
+        className="absolute bottom-2.5 inset-x-2 z-10 grid pointer-events-none"
+        style={{ gridTemplateColumns: `repeat(${labels.length}, minmax(0, 1fr))` }}
+      >
         {labels.map((item, idx) => (
-          <div key={idx} className="text-center px-1">
-            <div className="text-xs font-semibold text-[var(--text-primary)] truncate">{item.title}</div>
-            <div className="text-[10px] text-[var(--text-muted)] truncate">{item.sub}</div>
+          <div key={idx} className="flex flex-col items-center px-1 min-w-0">
+            <div className="flex items-center justify-center gap-1.5 max-w-full">
+              {item.avatarName && (
+                <ProxyAvatar name={item.avatarName} icon={item.avatarIcon} size="xs" />
+              )}
+              <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                {item.title}
+              </span>
+            </div>
+            <div className="text-[10px] text-[var(--text-muted)] truncate mt-0.5">{item.sub}</div>
           </div>
         ))}
       </div>

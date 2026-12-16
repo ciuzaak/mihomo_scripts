@@ -60,6 +60,10 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.emoji-font {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif;
+}
+
 .bento-card {
   background: var(--bg-surface);
   backdrop-filter: blur(18px) saturate(140%);

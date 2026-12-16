@@ -24,6 +24,7 @@ import {
 import { HoldToConfirm } from '../components/HoldToConfirm';
 import { mihomoApi, opsApi } from '../lib/api';
 import { formatBytes, formatDuration, formatExpireDays, formatRelativeTime } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
 import type {
   ConfigBackup,
@@ -34,14 +35,15 @@ import type {
 
 type OpsTab = 'service' | 'subscriptions' | 'kernel' | 'editor';
 
-const DiffViewer: React.FC<{ patch: string; added: number; removed: number }> = ({
+const DiffViewer: React.FC<{ patch: string; added: number; removed: number; title: string }> = ({
   patch,
   added,
   removed,
+  title,
 }) => (
   <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-strong)] overflow-hidden">
     <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] font-mono-num">
-      <span className="font-semibold text-[var(--text-primary)]">配置 Diff 预览</span>
+      <span className="font-semibold text-[var(--text-primary)]">{title}</span>
       <div className="flex items-center gap-2">
         <span className="text-emerald-500">+{added}</span>
         <span className="text-rose-500">-{removed}</span>
@@ -49,13 +51,14 @@ const DiffViewer: React.FC<{ patch: string; added: number; removed: number }> = 
     </div>
     <pre className="p-3 max-h-[300px] overflow-auto text-[11px] font-mono-num leading-relaxed">
       {patch.split('\n').map((line, i) => {
-        const cls = line.startsWith('+') && !line.startsWith('+++')
-          ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-300'
-          : line.startsWith('-') && !line.startsWith('---')
-            ? 'bg-rose-500/12 text-rose-600 dark:text-rose-300'
-            : line.startsWith('@@')
-              ? 'text-indigo-500 font-semibold'
-              : 'text-[var(--text-secondary)]';
+        const cls =
+          line.startsWith('+') && !line.startsWith('+++')
+            ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-300'
+            : line.startsWith('-') && !line.startsWith('---')
+              ? 'bg-rose-500/12 text-rose-600 dark:text-rose-300'
+              : line.startsWith('@@')
+                ? 'text-indigo-500 font-semibold'
+                : 'text-[var(--text-secondary)]';
         return (
           <div key={i} className={`px-1.5 ${cls}`}>
             {line || ' '}
@@ -105,7 +108,6 @@ const YamlEditor: React.FC<{
     };
   }, [dark]);
 
-  // Sync external loads without breaking cursor while typing
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -131,14 +133,14 @@ export const ServerOpsView: React.FC = () => {
     setProcessStatus,
     mihomoConfig,
     setMihomoConfig,
-    theme,
+    resolvedTheme,
     pushToast,
   } = useAppStore();
+  const { lang, t } = useI18n();
 
   const [tab, setTab] = useState<OpsTab>('service');
   const [busy, setBusy] = useState<string | null>(null);
 
-  // Subscriptions state
   const [subs, setSubs] = useState<OpsSubscription[]>([]);
   const [newSubName, setNewSubName] = useState('');
   const [newSubUrl, setNewSubUrl] = useState('');
@@ -152,11 +154,9 @@ export const ServerOpsView: React.FC = () => {
     stats?: { proxies: number; proxyGroups: number; rules: number };
   } | null>(null);
 
-  // Kernel Updater state
   const [releaseCheck, setReleaseCheck] = useState<ReleaseCheck | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
 
-  // Editor & Backups state
   const [configText, setConfigText] = useState('');
   const [configMeta, setConfigMeta] = useState<{ size: number; mtime: string | null } | null>(null);
   const [editorDiff, setEditorDiff] = useState<{ patch: string; added: number; removed: number } | null>(null);
@@ -211,7 +211,7 @@ export const ServerOpsView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: 'error',
-        title: '操作失败',
+        title: t('ops.opFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -219,16 +219,19 @@ export const ServerOpsView: React.FC = () => {
     }
   };
 
-  const toggleRuntimeFlag = async (key: 'allow-lan' | 'ipv6' | 'unified-delay' | 'tcp-concurrent', value: boolean) => {
+  const toggleRuntimeFlag = async (
+    key: 'allow-lan' | 'ipv6' | 'unified-delay' | 'tcp-concurrent',
+    value: boolean,
+  ) => {
     try {
       await mihomoApi.patchConfigs({ [key]: value });
       const fresh = await mihomoApi.configs();
       setMihomoConfig(fresh);
-      pushToast({ kind: 'success', title: `已更新 ${key} = ${value}` });
+      pushToast({ kind: 'success', title: t('ops.flagUpdated', { key, val: String(value) }) });
     } catch (err) {
       pushToast({
         kind: 'warning',
-        title: '无法修改内核运行时参数',
+        title: t('ops.flagFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     }
@@ -238,11 +241,11 @@ export const ServerOpsView: React.FC = () => {
     e.preventDefault();
     if (!newSubUrl.trim()) return;
     await runOp('add-sub', async () => {
-      await opsApi.addSubscription(newSubName.trim() || '自定义订阅', newSubUrl.trim());
+      await opsApi.addSubscription(newSubName.trim() || 'Subscription', newSubUrl.trim());
       setNewSubName('');
       setNewSubUrl('');
       await loadSubscriptions();
-      return '订阅源已添加';
+      return t('ops.subAdded');
     });
   };
 
@@ -262,7 +265,7 @@ export const ServerOpsView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: 'error',
-        title: '预览订阅失败',
+        title: t('ops.opFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -271,21 +274,20 @@ export const ServerOpsView: React.FC = () => {
   };
 
   const handleStartKernelUpdate = () => {
-    setUpdateProgress({ stage: 'checking', percent: 3, message: '正在连接更新流...' });
+    setUpdateProgress({ stage: 'checking', percent: 3, message: 'Connecting...' });
     opsApi.streamKernelUpdate((ev) => {
       setUpdateProgress(ev);
       if (ev.stage === 'done') {
-        pushToast({ kind: 'success', title: '内核更新完成', detail: ev.message });
+        pushToast({ kind: 'success', title: t('ops.updateDone'), detail: ev.message });
         void refreshStatus();
       } else if (ev.stage === 'error') {
-        pushToast({ kind: 'error', title: '内核更新失败', detail: ev.message });
+        pushToast({ kind: 'error', title: t('ops.updateFail'), detail: ev.message });
       }
     }, releaseCheck?.latestVersion);
   };
 
   return (
     <div className="space-y-5">
-      {/* Safety Mode Banner */}
       {processStatus && (
         <div
           className={`bento-card px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs border ${
@@ -302,19 +304,15 @@ export const ServerOpsView: React.FC = () => {
             />
             <div>
               <span className="font-semibold">
-                {processStatus.opsMode === 'sandbox'
-                  ? '当前运行于安全沙箱模式 (OPS_MODE=sandbox)'
-                  : '当前运行于生产运维模式 (OPS_MODE=production)'}
+                {processStatus.opsMode === 'sandbox' ? t('ops.bannerSandbox') : t('ops.bannerProd')}
               </span>
               <span className="text-[var(--text-secondary)] ml-2 font-mono-num">
-                目标目录: {processStatus.mihomoDir}
+                {t('ops.targetDir', { dir: processStatus.mihomoDir })}
               </span>
             </div>
           </div>
           <span className="text-[11px] text-[var(--text-muted)]">
-            {processStatus.opsMode === 'sandbox'
-              ? '所有启停/更新/配置编辑仅影响沙箱目录，宿主真实 Mihomo 零风险'
-              : '精准 PID 进程管理 · 自动快照备份'}
+            {processStatus.opsMode === 'sandbox' ? t('ops.sandboxHint') : t('ops.prodHint')}
           </span>
         </div>
       )}
@@ -323,10 +321,10 @@ export const ServerOpsView: React.FC = () => {
       <div className="inline-flex flex-wrap p-1 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] gap-1">
         {(
           [
-            ['service', '进程与运行参数', <Power className="w-3.5 h-3.5" />],
-            ['subscriptions', '订阅中心', <FolderSync className="w-3.5 h-3.5" />],
-            ['kernel', '内核版本升级', <CloudDownload className="w-3.5 h-3.5" />],
-            ['editor', '配置编辑与备份', <FileCode2 className="w-3.5 h-3.5" />],
+            ['service', t('ops.tabService'), <Power className="w-3.5 h-3.5" />],
+            ['subscriptions', t('ops.tabSubs'), <FolderSync className="w-3.5 h-3.5" />],
+            ['kernel', t('ops.tabKernel'), <CloudDownload className="w-3.5 h-3.5" />],
+            ['editor', t('ops.tabEditor'), <FileCode2 className="w-3.5 h-3.5" />],
           ] as const
         ).map(([id, label, icon]) => (
           <button
@@ -360,10 +358,8 @@ export const ServerOpsView: React.FC = () => {
           <div className="bento-card p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="font-display font-bold text-sm">Mihomo 进程控制</h3>
-                <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                  升级自 run_mhm.sh · 精准路径匹配 PID
-                </p>
+                <h3 className="font-display font-bold text-sm">{t('ops.procTitle')}</h3>
+                <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">{t('ops.procSub')}</p>
               </div>
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
@@ -377,33 +373,34 @@ export const ServerOpsView: React.FC = () => {
                     processStatus?.running ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
                   }`}
                 />
-                {processStatus?.running ? `运行中 (PID ${processStatus.pid})` : '未运行'}
+                {processStatus?.running
+                  ? t('ops.running', { pid: processStatus.pid ?? '--' })
+                  : t('ops.stopped')}
               </span>
             </div>
 
             <div className="grid grid-cols-3 gap-2.5 text-xs">
               <div className="p-3 rounded-xl bg-[var(--bg-subtle)]">
-                <div className="text-[10px] text-[var(--text-muted)]">目录内核版本</div>
+                <div className="text-[10px] text-[var(--text-muted)]">{t('ops.dirVersion')}</div>
                 <div className="font-mono-num font-bold mt-0.5">{processStatus?.version || '--'}</div>
               </div>
               <div className="p-3 rounded-xl bg-[var(--bg-subtle)]">
-                <div className="text-[10px] text-[var(--text-muted)]">进程运行时长</div>
+                <div className="text-[10px] text-[var(--text-muted)]">{t('ops.uptime')}</div>
                 <div className="font-mono-num font-bold mt-0.5">
                   {formatDuration(processStatus?.uptimeSec)}
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-[var(--bg-subtle)]">
-                <div className="text-[10px] text-[var(--text-muted)]">RSS 内存</div>
+                <div className="text-[10px] text-[var(--text-muted)]">{t('ops.rss')}</div>
                 <div className="font-mono-num font-bold mt-0.5">
                   {formatBytes(processStatus?.rssBytes)}
                 </div>
               </div>
             </div>
 
-            {/* Cache status chips */}
             {processStatus && (
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="text-[var(--text-muted)]">磁盘缓存文件：</span>
+                <span className="text-[var(--text-muted)]">{t('ops.cacheFiles')}</span>
                 {(
                   [
                     ['rule_provider', processStatus.cacheFiles.ruleProvider],
@@ -425,7 +422,6 @@ export const ServerOpsView: React.FC = () => {
               </div>
             )}
 
-            {/* Action buttons with tactile HoldToConfirm for risky ops */}
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
               {!processStatus?.running && (
                 <button
@@ -435,7 +431,7 @@ export const ServerOpsView: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   <Play className="w-3.5 h-3.5" />
-                  <span>启动 Mihomo</span>
+                  <span>{t('ops.btnStart')}</span>
                 </button>
               )}
 
@@ -446,12 +442,12 @@ export const ServerOpsView: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${busy === 'reload' ? 'animate-spin' : ''}`} />
-                <span>热重载配置</span>
+                <span>{t('ops.btnReload')}</span>
               </button>
 
               <HoldToConfirm
-                label="长按重启"
-                holdingLabel="蓄力重启进程..."
+                label={t('ops.btnRestart')}
+                holdingLabel={t('ops.btnRestartHold')}
                 variant="warning"
                 loading={busy === 'restart'}
                 icon={<RotateCcw className="w-3.5 h-3.5" />}
@@ -459,8 +455,8 @@ export const ServerOpsView: React.FC = () => {
               />
 
               <HoldToConfirm
-                label="清缓存并重启 (-f)"
-                holdingLabel="蓄力清除缓存并重启..."
+                label={t('ops.btnFlushRestart')}
+                holdingLabel={t('ops.btnFlushRestartHold')}
                 variant="warning"
                 loading={busy === 'restart-flush'}
                 icon={<Trash2 className="w-3.5 h-3.5" />}
@@ -471,8 +467,8 @@ export const ServerOpsView: React.FC = () => {
 
               {processStatus?.running && (
                 <HoldToConfirm
-                  label="长按停止"
-                  holdingLabel="蓄力停止进程..."
+                  label={t('ops.btnStop')}
+                  holdingLabel={t('ops.btnStopHold')}
                   variant="danger"
                   loading={busy === 'stop'}
                   icon={<Power className="w-3.5 h-3.5" />}
@@ -482,22 +478,19 @@ export const ServerOpsView: React.FC = () => {
             </div>
           </div>
 
-          {/* Mihomo Live Runtime Toggles */}
           <div className="bento-card p-5 space-y-4">
             <div>
-              <h3 className="font-display font-bold text-sm">内核运行时参数热调</h3>
-              <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                通过 PATCH /configs 实时生效，无需重启内核
-              </p>
+              <h3 className="font-display font-bold text-sm">{t('ops.runtimeTitle')}</h3>
+              <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">{t('ops.runtimeSub')}</p>
             </div>
 
             <div className="space-y-2.5">
               {(
                 [
-                  ['allow-lan', '允许局域网连接 (allow-lan)', Boolean(mihomoConfig?.['allow-lan'])],
-                  ['ipv6', '启用 IPv6 路由 (ipv6)', Boolean(mihomoConfig?.ipv6)],
-                  ['unified-delay', '统一延迟测速 (unified-delay)', Boolean(mihomoConfig?.['unified-delay'])],
-                  ['tcp-concurrent', 'TCP 并发连接 (tcp-concurrent)', Boolean(mihomoConfig?.['tcp-concurrent'])],
+                  ['allow-lan', t('ops.flagAllowLan'), Boolean(mihomoConfig?.['allow-lan'])],
+                  ['ipv6', t('ops.flagIpv6'), Boolean(mihomoConfig?.ipv6)],
+                  ['unified-delay', t('ops.flagUnifiedDelay'), Boolean(mihomoConfig?.['unified-delay'])],
+                  ['tcp-concurrent', t('ops.flagTcpConcurrent'), Boolean(mihomoConfig?.['tcp-concurrent'])],
                 ] as const
               ).map(([key, label, checked]) => (
                 <div
@@ -532,13 +525,13 @@ export const ServerOpsView: React.FC = () => {
             <input
               value={newSubName}
               onChange={(e) => setNewSubName(e.target.value)}
-              placeholder="订阅名称（如：主力机场）"
-              className="w-44 px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs outline-none"
+              placeholder={t('ops.subNamePh')}
+              className="w-48 px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs outline-none"
             />
             <input
               value={newSubUrl}
               onChange={(e) => setNewSubUrl(e.target.value)}
-              placeholder="订阅链接 https://..."
+              placeholder={t('ops.subUrlPh')}
               className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-mono-num outline-none"
             />
             <button
@@ -547,7 +540,7 @@ export const ServerOpsView: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>添加订阅源</span>
+              <span>{t('ops.subAdd')}</span>
             </button>
           </form>
 
@@ -566,7 +559,7 @@ export const ServerOpsView: React.FC = () => {
                         {s.maskedUrl}
                       </div>
                       <div className="text-[10px] text-[var(--text-muted)] mt-1">
-                        上次更新：{formatRelativeTime(s.lastUpdated)}
+                        {t('ops.subLastUpdate', { time: formatRelativeTime(s.lastUpdated, lang) })}
                       </div>
                     </div>
                     {!s.fromEnv && (
@@ -576,7 +569,7 @@ export const ServerOpsView: React.FC = () => {
                           runOp(`del-${s.id}`, async () => {
                             await opsApi.deleteSubscription(s.id);
                             await loadSubscriptions();
-                            return '已移除订阅源';
+                            return t('ops.subRemoved');
                           })
                         }
                         className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
@@ -592,7 +585,7 @@ export const ServerOpsView: React.FC = () => {
                         <span>
                           {formatBytes(used)} / {formatBytes(total)}
                         </span>
-                        <span>{formatExpireDays(s.userInfo?.expire)}</span>
+                        <span>{formatExpireDays(s.userInfo?.expire, lang)}</span>
                       </div>
                       <div className="h-1.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
                         <div
@@ -616,7 +609,7 @@ export const ServerOpsView: React.FC = () => {
                       onClick={() => void handlePreviewSub(s.id)}
                       className="px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-indigo-500/12 text-xs font-semibold cursor-pointer"
                     >
-                      {busy === `preview-${s.id}` ? '拉取对比中...' : '预览 Diff'}
+                      {busy === `preview-${s.id}` ? t('ops.subPreviewing') : t('ops.subPreview')}
                     </button>
                     <button
                       type="button"
@@ -625,12 +618,12 @@ export const ServerOpsView: React.FC = () => {
                         runOp(`apply-${s.id}`, async () => {
                           const res = await opsApi.applySubscription({ id: s.id, reloadMode: 'hot' });
                           await loadSubscriptions();
-                          return `订阅已应用并自动备份 (${res.backupName || 'bak'})`;
+                          return t('ops.subApplied', { bak: res.backupName || 'bak' });
                         })
                       }
                       className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
                     >
-                      拉取并热重载
+                      {t('ops.subApply')}
                     </button>
                   </div>
                 </div>
@@ -639,7 +632,7 @@ export const ServerOpsView: React.FC = () => {
 
             {subs.length === 0 && (
               <div className="md:col-span-2 bento-card p-10 text-center text-xs text-[var(--text-muted)]">
-                暂无订阅源。可在此添加订阅链接，或在启动时通过环境变量 <code className="font-mono-num">MIHOMO_LINK</code> 自动导入。
+                {t('ops.subEmpty')}
               </div>
             )}
           </div>
@@ -650,10 +643,16 @@ export const ServerOpsView: React.FC = () => {
                 <div className="text-xs font-bold">
                   {subPreview.valid ? (
                     <span className="text-emerald-500">
-                      YAML 校验通过 · {subPreview.stats?.proxies || 0} 节点 · {subPreview.stats?.proxyGroups || 0} 分组 · {subPreview.stats?.rules || 0} 规则
+                      {t('ops.subValid', {
+                        p: subPreview.stats?.proxies || 0,
+                        g: subPreview.stats?.proxyGroups || 0,
+                        r: subPreview.stats?.rules || 0,
+                      })}
                     </span>
                   ) : (
-                    <span className="text-rose-500">校验失败: {subPreview.error}</span>
+                    <span className="text-rose-500">
+                      {t('ops.subInvalid', { err: subPreview.error || '' })}
+                    </span>
                   )}
                 </div>
                 <button
@@ -661,10 +660,15 @@ export const ServerOpsView: React.FC = () => {
                   onClick={() => setSubPreview(null)}
                   className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
-                  收起
+                  {t('ops.collapse')}
                 </button>
               </div>
-              <DiffViewer patch={subPreview.patch} added={subPreview.added} removed={subPreview.removed} />
+              <DiffViewer
+                title={t('ops.diffTitle')}
+                patch={subPreview.patch}
+                added={subPreview.added}
+                removed={subPreview.removed}
+              />
             </div>
           )}
         </div>
@@ -675,10 +679,8 @@ export const ServerOpsView: React.FC = () => {
         <div className="bento-card p-5 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-display font-bold text-base">Mihomo 内核版本管理</h3>
-              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                升级自 update_mhm.sh · 通过 GitHub Release 重定向零限流检测 · 支持一键回退旧版
-              </p>
+              <h3 className="font-display font-bold text-base">{t('ops.kernelTitle')}</h3>
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">{t('ops.kernelSub')}</p>
             </div>
             <button
               type="button"
@@ -688,43 +690,45 @@ export const ServerOpsView: React.FC = () => {
                   const res = await opsApi.checkUpdate();
                   setReleaseCheck(res);
                   return res.updateAvailable
-                    ? `发现新版本 ${res.latestVersion}`
-                    : `当前已是最新稳定版 (${res.currentVersion})`;
+                    ? t('ops.foundNew', { ver: res.latestVersion })
+                    : t('ops.alreadyLatest', { ver: res.currentVersion });
                 })
               }
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <Sparkles className={`w-3.5 h-3.5 ${busy === 'check-update' ? 'animate-spin' : ''}`} />
-              <span>检查最新版本</span>
+              <span>{t('ops.checkLatest')}</span>
             </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="p-4 rounded-xl bg-[var(--bg-subtle)]">
-              <div className="text-[11px] text-[var(--text-muted)]">当前目录内核</div>
+              <div className="text-[11px] text-[var(--text-muted)]">{t('ops.currentKernel')}</div>
               <div className="font-mono-num text-xl font-bold mt-1">
                 {processStatus?.version || '--'}
               </div>
             </div>
             <div className="p-4 rounded-xl bg-[var(--bg-subtle)]">
-              <div className="text-[11px] text-[var(--text-muted)]">GitHub 最新稳定版</div>
+              <div className="text-[11px] text-[var(--text-muted)]">{t('ops.latestKernel')}</div>
               <div className="font-mono-num text-xl font-bold mt-1 text-indigo-500">
-                {releaseCheck?.latestVersion || '点击右侧检测'}
+                {releaseCheck?.latestVersion || t('ops.clickCheck')}
               </div>
             </div>
             <div className="p-4 rounded-xl bg-[var(--bg-subtle)]">
-              <div className="text-[11px] text-[var(--text-muted)]">状态</div>
+              <div className="text-[11px] text-[var(--text-muted)]">{t('ops.status')}</div>
               <div className="text-sm font-semibold mt-1.5 flex items-center gap-1.5">
                 {releaseCheck ? (
                   releaseCheck.updateAvailable ? (
-                    <span className="text-amber-500">可升级至 {releaseCheck.latestVersion}</span>
+                    <span className="text-amber-500">
+                      {t('ops.canUpgrade', { ver: releaseCheck.latestVersion })}
+                    </span>
                   ) : (
                     <span className="text-emerald-500 inline-flex items-center gap-1">
-                      <CheckCircle2 className="w-4 h-4" /> 已是最新
+                      <CheckCircle2 className="w-4 h-4" /> {t('ops.upToDate')}
                     </span>
                   )
                 ) : (
-                  <span className="text-[var(--text-muted)]">待检测</span>
+                  <span className="text-[var(--text-muted)]">{t('ops.pendingCheck')}</span>
                 )}
               </div>
             </div>
@@ -734,10 +738,10 @@ export const ServerOpsView: React.FC = () => {
             <HoldToConfirm
               label={
                 releaseCheck
-                  ? `长按升级至 ${releaseCheck.latestVersion}`
-                  : '长按检查并升级内核'
+                  ? t('ops.upgradeTo', { ver: releaseCheck.latestVersion })
+                  : t('ops.upgradeCheck')
               }
-              holdingLabel="蓄力触发流式更新..."
+              holdingLabel={t('ops.upgradeHold')}
               variant="primary"
               icon={<CloudDownload className="w-3.5 h-3.5" />}
               onConfirm={handleStartKernelUpdate}
@@ -745,8 +749,8 @@ export const ServerOpsView: React.FC = () => {
 
             {processStatus?.hasBackupBinary && (
               <HoldToConfirm
-                label="长按回退上一版本 (mihomo.bak)"
-                holdingLabel="蓄力回退旧内核..."
+                label={t('ops.rollbackBtn')}
+                holdingLabel={t('ops.rollbackHold')}
                 variant="warning"
                 loading={busy === 'rollback'}
                 icon={<RotateCcw className="w-3.5 h-3.5" />}
@@ -763,7 +767,7 @@ export const ServerOpsView: React.FC = () => {
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-xs text-indigo-500 hover:underline ml-auto"
               >
-                <span>查看 GitHub Release 说明</span>
+                <span>{t('ops.viewRelease')}</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             )}
@@ -795,7 +799,7 @@ export const ServerOpsView: React.FC = () => {
               </div>
               {updateProgress.bytesDownloaded !== undefined && (
                 <div className="text-[11px] font-mono-num text-[var(--text-muted)]">
-                  已下载 {formatBytes(updateProgress.bytesDownloaded)}
+                  {t('ops.downloaded', { done: formatBytes(updateProgress.bytesDownloaded) })}
                   {updateProgress.bytesTotal ? ` / ${formatBytes(updateProgress.bytesTotal)}` : ''}
                 </div>
               )}
@@ -810,9 +814,12 @@ export const ServerOpsView: React.FC = () => {
           <div className="xl:col-span-2 bento-card p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="font-display font-bold text-sm">config.yaml 在线编辑器</h3>
+                <h3 className="font-display font-bold text-sm">{t('ops.editorTitle')}</h3>
                 <p className="text-[11px] text-[var(--text-muted)] font-mono-num">
-                  大小 {formatBytes(configMeta?.size)} · 修改于 {formatRelativeTime(configMeta?.mtime)}
+                  {t('ops.editorMeta', {
+                    size: formatBytes(configMeta?.size),
+                    time: formatRelativeTime(configMeta?.mtime, lang),
+                  })}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -827,12 +834,12 @@ export const ServerOpsView: React.FC = () => {
                         removed: d.removedLines,
                       });
                     } catch (err) {
-                      pushToast({ kind: 'error', title: 'Diff 失败', detail: String(err) });
+                      pushToast({ kind: 'error', title: t('ops.opFailed'), detail: String(err) });
                     }
                   }}
                   className="px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-indigo-500/12 text-xs font-semibold cursor-pointer"
                 >
-                  对比改动
+                  {t('ops.btnDiff')}
                 </button>
                 <button
                   type="button"
@@ -841,21 +848,22 @@ export const ServerOpsView: React.FC = () => {
                     runOp('save-cfg', async () => {
                       const res = await opsApi.saveConfig(configText, 'hot');
                       await loadConfigAndBackups();
-                      return `配置已保存并热重载（已备份 ${res.backupName || 'bak'}）`;
+                      return t('ops.savedReload', { bak: res.backupName || 'bak' });
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  <span>保存并热重载</span>
+                  <span>{t('ops.btnSaveReload')}</span>
                 </button>
               </div>
             </div>
 
-            <YamlEditor value={configText} onChange={setConfigText} dark={theme === 'dark'} />
+            <YamlEditor value={configText} onChange={setConfigText} dark={resolvedTheme === 'dark'} />
 
             {editorDiff && (
               <DiffViewer
+                title={t('ops.diffTitle')}
                 patch={editorDiff.patch}
                 added={editorDiff.added}
                 removed={editorDiff.removed}
@@ -863,26 +871,25 @@ export const ServerOpsView: React.FC = () => {
             )}
           </div>
 
-          {/* Backups History Panel */}
           <div className="bento-card p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold text-sm flex items-center gap-1.5">
                 <History className="w-4 h-4 text-indigo-500" />
-                <span>配置快照 ({backups.length})</span>
+                <span>{t('ops.backupsTitle', { n: backups.length })}</span>
               </h3>
               <button
                 type="button"
                 onClick={() => void loadConfigAndBackups()}
                 className="text-xs text-[var(--text-muted)] hover:text-indigo-500 cursor-pointer"
               >
-                刷新
+                {t('ops.refresh')}
               </button>
             </div>
 
             <div className="space-y-2 max-h-[460px] overflow-y-auto">
               {backups.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                  每次保存或更新订阅时会自动生成配置快照
+                  {t('ops.backupsEmpty')}
                 </div>
               ) : (
                 backups.map((bk) => (
@@ -895,7 +902,7 @@ export const ServerOpsView: React.FC = () => {
                     </div>
                     <div className="text-[10px] text-[var(--text-muted)] flex justify-between">
                       <span>{formatBytes(bk.size)}</span>
-                      <span>{formatRelativeTime(bk.mtime)}</span>
+                      <span>{formatRelativeTime(bk.mtime, lang)}</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -918,12 +925,12 @@ export const ServerOpsView: React.FC = () => {
                           runOp(`restore-${bk.name}`, async () => {
                             const res = await opsApi.restoreBackup(bk.name, 'hot');
                             await loadConfigAndBackups();
-                            return `已恢复快照 ${res.restored}`;
+                            return t('ops.restored', { name: res.restored });
                           })
                         }
                         className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold cursor-pointer"
                       >
-                        一键恢复
+                        {t('ops.restoreBtn')}
                       </button>
                     </div>
                   </div>
