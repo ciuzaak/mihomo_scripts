@@ -50,7 +50,7 @@ const RULE_TYPE_COLORS: Record<string, string> = {
 };
 
 export const RulesView: React.FC = () => {
-  const { proxies, pushToast } = useAppStore();
+  const { proxies, proxyMode, modeStale, pushToast } = useAppStore();
   const { lang, t } = useI18n();
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [providers, setProviders] = useState<RuleProvider[]>([]);
@@ -109,7 +109,7 @@ export const RulesView: React.FC = () => {
   useEffect(() => {
     void loadData();
     return () => { dataVersion.current++; };
-  }, [proxies]);
+  }, [proxies, proxyMode, modeStale]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -194,6 +194,12 @@ export const RulesView: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {(modeStale || proxyMode !== 'rule') && (
+          <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+            {t('rules.labScope', { mode: t(modeStale ? 'mode.unknown' : `mode.${proxyMode}`) })}
+          </p>
+        )}
 
         <form onSubmit={handleRunLab} className="flex flex-wrap items-center gap-2">
           <input

@@ -27,7 +27,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
       { type: 'RULE-SET', payload: 'external', proxy: 'DIRECT' },
       { type: 'MATCH', payload: '', proxy: fallback },
     ] }));
-    res.end(JSON.stringify({ proxies: { Proxy: { type: 'Selector', name: 'Proxy', now: exit, all: [...new Set([exit, 'switch-target'])] } },
+    res.end(JSON.stringify({ proxies: { Proxy: { type: 'Selector', name: 'Proxy', now: exit, all: [...new Set([exit, 'switch-target', 'alternate-node'])] } },
       mode, version: 'test' }));
   });
   const ws = new WebSocketServer({ server: upstream });
@@ -235,6 +235,33 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   assert.equal(exit, 'switch-target');
   await page.getByTitle('Refresh all state').click();
   await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('switch-target').waitFor();
+  // An applied switch with a lost acknowledgment must invalidate a pending
+  // dashboard read and refetch the real selection even if the PUT fails.
+  let unblockProxies;
+  const proxyBarrier = new Promise((resolve) => { unblockProxies = resolve; });
+  await page.route('**/api/ops/status', async (route) => {
+    await proxyBarrier;
+    await route.continue();
+  }, { times: 1 });
+  const prior = page.waitForResponse((r) => r.url().endsWith('/mihomo/proxies'));
+  await page.getByTitle('Refresh all state').click();
+  await prior;
+  await page.route('**/mihomo/proxies/Proxy', (route) => {
+    exit = route.request().postDataJSON().name;
+    return route.fulfill({ status: 200, json: {} });
+  }, { times: 2 });
+  const activeExit = page.getByText('Active Exit:', { exact: true }).locator('..');
+  await command('alternate-node');
+  await activeExit.getByText('alternate-node').waitFor();
+  await page.getByText('Node switch was not acknowledged').waitFor();
+  unblockProxies();
+  await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
+  assert.ok(await activeExit.getByText('alternate-node').isVisible());
+  await page.route('**/mihomo/proxies', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await command('switch-target');
+  await activeExit.getByText('Exit unknown').waitFor();
+  await page.getByTitle('Refresh all state').click();
+  await activeExit.getByText('switch-target').waitFor();
   await nav('Proxies');
   await button('Providers (1)').click();
   await page.getByText('provider-before', { exact: true }).waitFor();
@@ -270,6 +297,24 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByTitle('Refresh all state').click();
   await page.getByText('after-refresh', { exact: true }).first().waitFor();
   assert.equal(await page.getByText(/Possible Exit Chain/).count(), 0);
+  await button('Simulate').click();
+  await page.getByText(/Possible Exit Chain/).waitFor();
+  await page.route('**/mihomo/configs', patchMode);
+  for (const target of ['Direct', 'Global']) {
+    await button(target).click();
+    await page.getByText(target + ' · This simulation applies only to Rule mode', { exact: false }).waitFor();
+    await page.getByText(/Possible Exit Chain/).waitFor({ state: 'hidden' });
+    await button('Simulate').click();
+    await page.getByText(/Possible Exit Chain/).waitFor();
+  }
+  await page.route('**/mihomo/configs', (route) => route.fulfill({ status: 502 }), { times: 1 });
+  await button('Rule').click();
+  await page.getByText(/Mode unknown · This simulation applies only to Rule mode/).waitFor();
+  await page.getByText(/Possible Exit Chain/).waitFor({ state: 'hidden' });
+  await button('Rule').click();
+  await page.locator('html[data-mode="rule"]').waitFor();
+  await page.getByText(/This simulation applies only/).waitFor({ state: 'hidden' });
+  await page.unroute('**/mihomo/configs', patchMode);
   await nav('Connections');
   await page.getByText('conn-0.invalid:80').waitFor();
   disconnect('/connections');

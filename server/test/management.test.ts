@@ -71,7 +71,11 @@ test('studio.sh refuses stale PID, mismatched start time and PID 0, then manages
       await fs.unlink(pidfile);
       assert.equal(other.signalCode, null);
       assert.equal(same.signalCode, null);
-      await run('start-sandbox');
+      const launches = await Promise.all([run('start-sandbox'), run('start-sandbox')]);
+      assert.equal(launches.filter((out) => out.includes('已在 sandbox 模式下启动')).length, 1);
+      assert.equal(launches.filter((out) => out.includes('已在 sandbox 模式运行')).length, 1);
+      const managed = (await fs.readFile(pidfile, 'utf8')).split(' ')[0];
+      assert.ok(launches.every((out) => out.includes('PID: ' + managed)));
       assert.match(await fs.readFile(pidfile, 'utf8'), /^\d+ [0-9a-f-]+:\d+\n$/);
       assert.match(await run('status'), /运行中/);
       const running = await fs.readFile(pidfile, 'utf8');

@@ -280,12 +280,28 @@ export async function refreshProxies() {
   }
 }
 
-// A successful PUT followed by a failed GET has already changed the kernel.
-// Keep that outcome separate from failures to submit the selection.
-export async function selectAndVerifyProxy(group: string, name: string) {
-  await mihomoApi.selectProxy(group, name);
-  const nodes = await refreshProxies().catch(() => null);
-  return nodes?.[group]?.now === name;
+// A lost PUT response can still mean the kernel applied the selection.
+// Serialize writes across both entry points and reconcile even after errors.
+let selectionQueue = Promise.resolve();
+export function selectAndVerifyProxy(group: string, name: string) {
+  const { authStatus } = useAppStore.getState();
+  const write = selectionQueue.then(async () => {
+    if (!authStatus || useAppStore.getState().authStatus !== authStatus) throw new Error('会话已变更');
+    proxyRevision++;
+    try {
+      await mihomoApi.selectProxy(group, name);
+    } catch (error) {
+      if (useAppStore.getState().authStatus === authStatus) {
+        await refreshProxies().catch(() => null);
+      }
+      throw error;
+    }
+    if (useAppStore.getState().authStatus !== authStatus) return false;
+    const nodes = await refreshProxies().catch(() => null);
+    return nodes?.[group]?.now === name;
+  });
+  selectionQueue = write.then(() => {}, () => {});
+  return write;
 }
 
 export async function refreshDashboard() {

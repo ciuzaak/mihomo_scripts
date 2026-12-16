@@ -94,12 +94,13 @@ start_server() {
         (cd "${SCRIPT_DIR}" && npm run build)
     fi
 
+    # Close the management lock before the long-lived Node process starts.
     if [[ "${mode}" == "sandbox" ]]; then
         OPS_MODE=sandbox READ_ONLY_PROXY="${READ_ONLY_PROXY:-true}" \
-            nohup node "${SCRIPT_DIR}/server/dist/index.js" > "${LOG_FILE}" 2>&1 &
+            nohup node "${SCRIPT_DIR}/server/dist/index.js" 9<&- > "${LOG_FILE}" 2>&1 &
     else
         OPS_MODE=production READ_ONLY_PROXY="${READ_ONLY_PROXY:-false}" \
-            nohup node "${SCRIPT_DIR}/server/dist/index.js" > "${LOG_FILE}" 2>&1 &
+            nohup node "${SCRIPT_DIR}/server/dist/index.js" 9<&- > "${LOG_FILE}" 2>&1 &
     fi
 
     local pid=$! stamp
@@ -114,6 +115,19 @@ start_server() {
         exit 1
     fi
 }
+
+# Lock the directory, whose inode stays stable when the PID file is replaced.
+# Hold the lock through startup verification or shutdown and PID cleanup.
+case "${1:-}" in
+    start-sandbox|start-prod|stop|status)
+        if ! command -v flock >/dev/null; then
+            echo "Studio 后台管理需要 flock（util-linux）" >&2
+            exit 1
+        fi
+        exec 9<"$SCRIPT_DIR"
+        flock -x 9
+        ;;
+esac
 
 case "${1:-}" in
     start-sandbox)
