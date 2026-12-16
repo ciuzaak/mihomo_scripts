@@ -14,7 +14,7 @@ import { mihomoApi } from '../lib/api';
 import { formatRelativeTime, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
-import type { DnsQueryResponse, RuleItem, RuleProvider } from '../types/mihomo';
+import type { DnsQueryResponse, ProxyNode, RuleItem, RuleProvider } from '../types/mihomo';
 
 function simulateRuleMatch(domain: string, rules: RuleItem[]) {
   const clean = domain.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
@@ -36,6 +36,34 @@ function simulateRuleMatch(domain: string, rules: RuleItem[]) {
     }
   }
   return { matchedRule: null, unresolved };
+}
+
+const fixedPolicies = new Set(['DIRECT', 'REJECT', 'REJECT-DROP']);
+const groupTypes = new Set(['selector', 'urltest', 'fallback', 'loadbalance', 'relay', 'smart']);
+
+// Matching a policy does not prove where its chain ends. Preserve even a
+// partial chain, but require a known terminal before claiming an exit.
+function tracePolicy(policy: string | undefined, proxies: Record<string, ProxyNode>) {
+  const seen = new Set<string>();
+  let current = policy;
+  let complete = false;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    if (fixedPolicies.has(current)) {
+      complete = true;
+      break;
+    }
+    if (!Object.hasOwn(proxies, current)) break;
+    const node: ProxyNode = proxies[current];
+    const type = node.type.toLowerCase();
+    if (!type || type === 'pass' || type === 'loadbalance' || type === 'relay') break;
+    if (!node.now) {
+      complete = !node.all && !groupTypes.has(type);
+      break;
+    }
+    current = node.now;
+  }
+  return { resolvedChain: Array.from(seen), exitKnown: complete };
 }
 
 const RULE_TYPE_COLORS: Record<string, string> = {
@@ -68,6 +96,7 @@ export const RulesView: React.FC = () => {
     matchedRule: RuleItem | null;
     unresolved: string | null;
     resolvedChain: string[];
+    exitKnown: boolean;
   } | null>(null);
 
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -145,18 +174,8 @@ export const RulesView: React.FC = () => {
 
     if (version !== dataVersion.current) return;
     const { matchedRule, unresolved } = simulateRuleMatch(clean, rules);
-    const resolvedChain: string[] = [];
-    if (matchedRule) {
-      let cur = matchedRule.proxy;
-      const seen = new Set<string>();
-      while (cur && !seen.has(cur)) {
-        seen.add(cur);
-        resolvedChain.push(cur);
-        cur = proxies[cur]?.now || '';
-      }
-    }
-
-    setLabResult({ domain: clean, qtype: labQType, dns, dnsError, matchedRule, unresolved, resolvedChain });
+    const chain = tracePolicy(matchedRule?.proxy, proxies);
+    setLabResult({ domain: clean, qtype: labQType, dns, dnsError, matchedRule, unresolved, ...chain });
     setLabLoading(false);
   };
 
@@ -286,9 +305,12 @@ export const RulesView: React.FC = () => {
 
             <div className="p-3.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] space-y-1.5">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-500">
-                {t(labResult.unresolved ? 'rules.possibleExit' : 'rules.step3')}
+                {t(labResult.unresolved ? 'rules.possibleExit' : labResult.exitKnown ? 'rules.step3' : 'rules.partialChain')}
               </div>
-              {labResult.resolvedChain.length > 0 ? (
+              {!labResult.exitKnown && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">{t('topo.unknown')}</p>
+              )}
+              {labResult.resolvedChain.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
                   {labResult.resolvedChain.map((step, i) => (
                     <React.Fragment key={step}>
@@ -302,8 +324,6 @@ export const RulesView: React.FC = () => {
                     </React.Fragment>
                   ))}
                 </div>
-              ) : (
-                <div className="text-xs text-[var(--text-muted)]">--</div>
               )}
             </div>
           </motion.div>

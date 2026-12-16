@@ -197,8 +197,10 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   const command = async (query) => {
     await page.keyboard.press('Control+k');
     const input = page.getByPlaceholder(/Search pages/);
+    await input.and(page.locator('input:placeholder-shown')).waitFor();
     await input.fill(query);
     await page.getByRole('button').filter({ hasText: query }).last().waitFor();
+    assert.equal(await input.inputValue(), query);
     await input.press('Enter');
     await input.waitFor({ state: 'hidden' });
   };
@@ -310,8 +312,36 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByText('provider-after', { exact: true }).waitFor();
   assert.equal(await page.getByText('157 ms', { exact: true }).count(), 0);
   assert.equal(await page.getByText('provider-before', { exact: true }).count(), 0);
-  directOnly = false;
   await nav('Rules');
+  await page.getByText('MATCH', { exact: true }).first().waitFor();
+  // A definite MATCH may still have no known terminal. Exercise a failed
+  // proxy read, a balancing group, a cyclic chain and a valid nested chain.
+  const selector = (name, now) => ({ type: 'Selector', name, now, all: [now] });
+  for (const [policy, nodes] of [
+    ['Missing', null],
+    ['Balanced', { Balanced: { type: 'LoadBalance', name: 'Balanced', all: ['one', 'two'] } }],
+    ['Cycle', { Cycle: selector('Cycle', 'Next'), Next: selector('Next', 'Cycle') }],
+    ['Known', { Known: selector('Known', 'Leaf'), Leaf: { type: 'Shadowsocks', name: 'Leaf' } }],
+  ]) {
+    await page.route('**/mihomo/proxies', (route) => route.fulfill(
+      nodes ? { status: 200, json: { proxies: nodes } } : { status: 503, json: {} },
+    ), { times: 1 });
+    await page.route('**/mihomo/rules', (route) => route.fulfill({ status: 200,
+      json: { rules: [{ type: 'MATCH', payload: '', proxy: policy }] } }), { times: 1 });
+    await page.getByTitle('Refresh all state').click();
+    await page.getByText(policy, { exact: true }).first().waitFor();
+    await button('Simulate').click();
+    if (policy === 'Known') {
+      await page.getByText(/Resolved Exit Chain/).locator('..').getByText('Leaf', { exact: true }).waitFor();
+    } else {
+      const path = page.getByText(/Known Policy Path/).locator('..');
+      await path.getByText('Exit unknown', { exact: true }).waitFor();
+      await path.getByText(policy, { exact: true }).waitFor();
+      assert.equal(await page.getByText(/Resolved Exit Chain/).count(), 0);
+    }
+  }
+  directOnly = false;
+  await page.getByTitle('Refresh all state').click();
   await page.getByText('RULE-SET', { exact: true }).waitFor();
   await button('Simulate').click();
   await page.getByText(/Earlier rules such as RULE-SET/).waitFor();
@@ -336,8 +366,10 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
     fallback = 'applied-without-ack';
     return route.fulfill({ status: 200, json: {} });
   }, { times: 1 });
-  await command('Hot-reload config.yaml');
-  await page.getByText('Hot reload could not be confirmed').waitFor();
+  await Promise.all([
+    reloadCommand(),
+    page.getByText('Hot reload could not be confirmed').waitFor(),
+  ]);
   await page.getByText('applied-without-ack', { exact: true }).first().waitFor();
   assert.equal(await page.getByText(/Possible Exit Chain/).count(), 0);
   await button('Simulate').click();

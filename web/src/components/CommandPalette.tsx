@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -59,7 +59,9 @@ export const CommandPalette: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [commandPaletteOpen, setCommandPaletteOpen]);
 
-  useEffect(() => {
+  // Reset before a reopened palette can receive input. A delayed effect
+  // could erase the first keystrokes and run the default action on Enter.
+  useLayoutEffect(() => {
     if (commandPaletteOpen) {
       setQuery('');
       setSelectedIdx(0);
@@ -235,7 +237,7 @@ export const CommandPalette: React.FC = () => {
       .slice(0, 20);
   }, [actions, query]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setSelectedIdx(0);
   }, [query]);
 
