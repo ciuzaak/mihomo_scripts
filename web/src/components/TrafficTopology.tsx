@@ -120,6 +120,9 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
             ];
 
       for (let i = 0; i < nodes.length - 1; i++) {
+        // In Rule mode aggregate traffic ends at the rules engine.
+        // The group and its selected node form a separate, static pair.
+        if (curMode === 'rule' && i === 1) continue;
         const a = nodes[i];
         const b = nodes[i + 1];
         const midX = (a[0] + b[0]) / 2;
@@ -142,7 +145,7 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
       const downBoost = 1 + Math.min(4.2, Math.log10(Math.max(1, down / 1024 + 1)) * 1.4);
       const upBoost = 1 + Math.min(3.5, Math.log10(Math.max(1, up / 1024 + 1)) * 1.3);
 
-      const segCount = nodes.length - 1;
+      const segCount = curMode === 'rule' ? 1 : nodes.length - 1;
       for (const p of particles) {
         const boost = p.lane === 0 ? downBoost : upBoost;
         p.t = (p.t + p.speed * boost) % 1;
@@ -217,8 +220,8 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
       : [
           { title: t('topo.inbound'), sub: t('topo.activeConns', { n: activeConnections }) },
           {
-            title: mode === 'global' ? t('topo.globalTakeover') : t('topo.rulesSniffer'),
-            sub: mode === 'global' ? 'GLOBAL' : 'Sniffer + Rules',
+            title: mode === 'global' ? t('topo.globalTakeover') : t('topo.rules'),
+            sub: mode === 'global' ? 'GLOBAL' : t('topo.perConnection'),
           },
           {
             title: stripLeadingEmoji(activeGroup || 'Proxy'),
@@ -228,7 +231,7 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
           },
           {
             title: stripLeadingEmoji(activeNode || 'Auto'),
-            sub: t('topo.exit'),
+            sub: t(mode === 'rule' ? 'topo.selected' : 'topo.exit'),
             avatarName: activeNode || 'Auto',
             avatarIcon: activeNodeIcon,
           },
@@ -250,7 +253,7 @@ export const TrafficTopology: React.FC<TrafficTopologyProps> = ({
           </span>
         </div>
         <span className="px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
-          Live Packet Flow
+          {t(mode === 'rule' ? 'topo.totalTraffic' : 'topo.live')}
         </span>
       </div>
 

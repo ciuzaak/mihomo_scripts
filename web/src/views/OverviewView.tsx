@@ -183,6 +183,8 @@ export const OverviewView: React.FC = () => {
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
+  const ruleMode = !modeStale && proxyMode === 'rule';
+  const unavailable = t(ruleMode ? 'topo.unavailable' : 'topo.unknown');
   const { activeGroup, activeGroupIcon, activeNode, activeNodeIcon } = useMemo(() => {
     const unknown = { activeGroup: '', activeGroupIcon: null, activeNode: '', activeNodeIcon: null };
     if (modeStale) return unknown;
@@ -195,7 +197,7 @@ export const OverviewView: React.FC = () => {
     const group =
       proxyMode === 'global'
         ? proxies['GLOBAL']
-        : proxies['Proxy'] || selectors[0];
+        : selectors.find((p) => p.name === 'Proxy') || selectors[0];
     if (!group?.now) return unknown;
 
     let cur = group.now;
@@ -243,14 +245,15 @@ export const OverviewView: React.FC = () => {
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-indigo-500" />
               <h2 className="font-display font-bold text-base text-[var(--text-primary)]">
-                {t('overview.heroTitle')}
+                {t(ruleMode ? 'overview.ruleTitle' : 'overview.heroTitle')}
               </h2>
             </div>
-            <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)] mt-1">
-              <span>{t('overview.activeExit')}</span>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-secondary)] mt-1 break-all">
+              <span>{t(ruleMode ? 'overview.groupSelection' : 'overview.activeExit')}</span>
+              {ruleMode && activeGroup && <span className="break-all">{activeGroup} →</span>}
               {activeNode && <ProxyAvatar name={activeNode} icon={activeNodeIcon} size="xs" />}
               <span className="font-semibold text-[var(--text-primary)]">
-                {activeNode ? stripLeadingEmoji(activeNode) : t('topo.unknown')}
+                {activeNode ? stripLeadingEmoji(activeNode) : unavailable}
               </span>
             </div>
           </div>
@@ -265,9 +268,10 @@ export const OverviewView: React.FC = () => {
           </button>
         </div>
 
+        {ruleMode && <p className="text-xs text-[var(--text-secondary)]">{t('overview.ruleHint')}</p>}
         {!activeNode ? (
           <div className="grid h-[192px] place-items-center rounded-2xl bg-[var(--bg-subtle)] text-sm text-[var(--text-secondary)]">
-            {t('topo.unknown')}
+            {unavailable}
           </div>
         ) : (
           <TrafficTopology

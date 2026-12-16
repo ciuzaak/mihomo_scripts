@@ -14,6 +14,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   let mode = 'direct';
   let exit = 'test-node';
   let fallback = 'Proxy';
+  let directOnly = true;
   let currentProvider = 'provider-before';
   const upstream = http.createServer((req, res) => {
     if (req.url === '/subscription') return res.end('mode: global\n');
@@ -22,6 +23,9 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
       providers: { current: { name: currentProvider, vehicleType: 'HTTP', proxies: [] } },
     }));
     if (req.url.startsWith('/proxies/switch-target/delay?')) return res.end(JSON.stringify({ delay: 157 }));
+    if (req.url === '/rules' && directOnly) return res.end(JSON.stringify({
+      rules: [{ type: 'MATCH', payload: '', proxy: 'DIRECT' }],
+    }));
     if (req.url === '/rules') return res.end(JSON.stringify({ rules: [
       { type: 'DomainSuffix', payload: 'static.invalid', proxy: 'DIRECT' },
       { type: 'RULE-SET', payload: 'external', proxy: 'DIRECT' },
@@ -128,7 +132,14 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   exit = 'new-exit';
   await button('Hot Reload').click();
   await page.locator('html[data-mode="rule"]').waitFor();
-  await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('new-exit', { exact: true }).waitFor();
+  // MATCH,DIRECT routes every connection directly even though Proxy selects a node.
+  const groupSelection = page.getByText('Group selection', { exact: true }).locator('..');
+  await groupSelection.getByText('new-exit', { exact: true }).waitFor();
+  await groupSelection.getByText('Proxy →', { exact: true }).waitFor();
+  await page.getByText('Selected Node', { exact: true }).waitFor();
+  await page.getByText(/See Connections for actual exits/).waitFor();
+  assert.equal(await page.getByText(/^Active Exit/).count(), 0);
+  assert.equal(await page.getByText('Live Packet Flow', { exact: true }).count(), 0);
   // The kernel can reload without disconnecting WS, even if the caller sees a timeout.
   await page.route('**/api/ops/reload', (route) => {
     exit = 'applied-before-timeout';
@@ -136,7 +147,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   }, { times: 1 });
   await button('Hot Reload').click();
   await page.getByText('Hot reload could not be confirmed').waitFor();
-  await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('applied-before-timeout').waitFor();
+  await groupSelection.getByText('applied-before-timeout').waitFor();
   // Hold one member of the refresh after /configs has returned the old mode.
   let unblock;
   const held = new Promise((resolve) => { unblock = resolve; });
@@ -178,7 +189,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
     await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
     await page.getByText(/Refresh incomplete/).first().waitFor();
     assert.equal(await page.locator('aside').count(), 1);
-    assert.equal(await page.getByText('Exit unknown', { exact: true }).count(), 2);
+    assert.equal(await page.getByText('Selection unavailable', { exact: true }).count(), 2);
     assert.equal(await page.getByText('DIRECT', { exact: true }).count(), 0);
   }
   await page.getByTitle('Refresh all state').click();
@@ -259,10 +270,10 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.route('**/mihomo/proxies', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
   await command('switch-target');
   await page.getByText(/Selection accepted for Proxy/).waitFor();
-  await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('Exit unknown').waitFor();
+  await groupSelection.getByText('Selection unavailable').waitFor();
   assert.equal(exit, 'switch-target');
   await page.getByTitle('Refresh all state').click();
-  await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('switch-target').waitFor();
+  await groupSelection.getByText('switch-target').waitFor();
   // An applied switch with a lost acknowledgment must invalidate a pending
   // dashboard read and refetch the real selection even if the PUT fails.
   let unblockProxies;
@@ -278,18 +289,17 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
     exit = route.request().postDataJSON().name;
     return route.fulfill({ status: 200, json: {} });
   }, { times: 2 });
-  const activeExit = page.getByText('Active Exit:', { exact: true }).locator('..');
   await command('alternate-node');
-  await activeExit.getByText('alternate-node').waitFor();
+  await groupSelection.getByText('alternate-node').waitFor();
   await page.getByText('Node switch was not acknowledged').waitFor();
   unblockProxies();
   await page.locator('button[title="Refresh all state"] svg:not(.animate-spin)').waitFor();
-  assert.ok(await activeExit.getByText('alternate-node').isVisible());
+  assert.ok(await groupSelection.getByText('alternate-node').isVisible());
   await page.route('**/mihomo/proxies', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
   await command('switch-target');
-  await activeExit.getByText('Exit unknown').waitFor();
+  await groupSelection.getByText('Selection unavailable').waitFor();
   await page.getByTitle('Refresh all state').click();
-  await activeExit.getByText('switch-target').waitFor();
+  await groupSelection.getByText('switch-target').waitFor();
   await nav('Proxies');
   await button('Providers (1)').click();
   await page.getByText('provider-before', { exact: true }).waitFor();
@@ -300,6 +310,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByText('provider-after', { exact: true }).waitFor();
   assert.equal(await page.getByText('157 ms', { exact: true }).count(), 0);
   assert.equal(await page.getByText('provider-before', { exact: true }).count(), 0);
+  directOnly = false;
   await nav('Rules');
   await page.getByText('RULE-SET', { exact: true }).waitFor();
   await button('Simulate').click();
