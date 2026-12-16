@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Command, RefreshCw } from 'lucide-react';
 import { AuthGate } from './components/AuthGate';
@@ -48,6 +48,8 @@ export const App: React.FC = () => {
 
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [metricsOffline, setMetricsOffline] = useState(false);
+  const latestRefresh = useRef(0);
 
   // Sync light / dark / system theme & subscribe to OS color scheme changes
   useEffect(() => {
@@ -98,6 +100,7 @@ export const App: React.FC = () => {
   }, [authAttempt, setAuthStatus]);
 
   const bootstrapData = async () => {
+    const id = ++latestRefresh.current;
     setRefreshing(true);
     try {
       const [ver, cfg, prx, ops] = await Promise.allSettled([
@@ -106,12 +109,14 @@ export const App: React.FC = () => {
         mihomoApi.proxies(),
         opsApi.status(),
       ]);
-      if (ver.status === 'fulfilled') setMihomoVersion(ver.value);
-      if (cfg.status === 'fulfilled') setMihomoConfig(cfg.value);
-      if (prx.status === 'fulfilled') setProxies(prx.value.proxies);
-      if (ops.status === 'fulfilled') setProcessStatus(ops.value);
+      if (id !== latestRefresh.current) return false;
+      setMihomoVersion(ver.status === 'fulfilled' ? ver.value : null);
+      setMihomoConfig(cfg.status === 'fulfilled' ? cfg.value : null);
+      setProxies(prx.status === 'fulfilled' ? prx.value.proxies : {});
+      setProcessStatus(ops.status === 'fulfilled' ? ops.value : null);
+      return [ver, cfg, prx, ops].every((r) => r.status === 'fulfilled');
     } finally {
-      setRefreshing(false);
+      if (id === latestRefresh.current) setRefreshing(false);
     }
   };
 
@@ -121,28 +126,46 @@ export const App: React.FC = () => {
     if (!isAuthed) return;
     void bootstrapData();
 
+    const offline = new Set<string>();
+    let refreshTimer: number | undefined;
+    setMetricsOffline(false);
+    const monitor = (name: string, clear: () => void) => (lost: boolean) => {
+      if (lost === offline.has(name)) return;
+      if (lost) {
+        offline.add(name);
+        clear();
+      } else {
+        offline.delete(name);
+      }
+      setMetricsOffline(offline.size > 0);
+      // A kernel restart normally closes all three channels at once.
+      window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => void bootstrapData(), 200);
+    };
     const stopTraffic = connectWs('/mihomo/traffic', (raw) => {
       const d = raw as { up?: number; down?: number };
       if (typeof d.up === 'number' && typeof d.down === 'number') {
         pushTraffic(d.up, d.down);
       }
-    });
+    }, monitor('traffic', () => pushTraffic(0, 0)));
 
     const stopMemory = connectWs('/mihomo/memory', (raw) => {
       const d = raw as { inuse?: number };
       if (typeof d.inuse === 'number') {
         setMemoryInuse(d.inuse);
       }
-    });
+    }, monitor('memory', () => setMemoryInuse(0)));
 
     const stopConnections = connectWs('/mihomo/connections', (raw) => {
       const d = raw as ConnectionsPayload;
       if (typeof d.downloadTotal === 'number') {
         setConnSummary(d.connections?.length || 0, d.downloadTotal, d.uploadTotal || 0);
       }
-    });
+    }, monitor('connections', () => setConnSummary(0, 0, 0)));
 
     return () => {
+      window.clearTimeout(refreshTimer);
+      latestRefresh.current++;
       stopTraffic();
       stopMemory();
       stopConnections();
@@ -205,8 +228,9 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
-                await bootstrapData();
-                pushToast({ kind: 'info', title: t('dock.refreshed') });
+                const ok = await bootstrapData();
+                pushToast(ok ? { kind: 'info', title: t('dock.refreshed') }
+                  : { kind: 'error', title: t('dock.incomplete') });
               }}
               className="p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-indigo-500 transition-colors cursor-pointer"
               title={t('dock.refresh')}
@@ -216,6 +240,11 @@ export const App: React.FC = () => {
           </div>
         </header>
 
+        {metricsOffline && view === 'overview' && (
+          <div role="status" className="mb-4 rounded-xl bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
+            {t('dock.streamDown')}
+          </div>
+        )}
         <AnimatePresence mode="wait">
           <motion.div
             key={view}

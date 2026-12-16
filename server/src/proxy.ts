@@ -27,6 +27,9 @@ function buildUpstreamUrl(reqUrl: string, ws = false): string {
   if (url.origin !== baseUrl.origin) {
     throw new Error('Invalid upstream proxy path');
   }
+  // Resolve the request inside the origin first, then mount it under the
+  // configured controller prefix. A leading slash must not discard that prefix.
+  url.pathname = baseUrl.pathname.replace(/\/+$/, '') + url.pathname;
   url.searchParams.delete('token');
   return url.toString();
 }

@@ -66,8 +66,8 @@ export function validateYamlContent(content: string): ConfigValidation {
 }
 
 export class ConfigConflictError extends Error {
-  constructor() {
-    super('磁盘上的配置已更改，草稿尚未保存。请先复制草稿，再刷新配置并合并修改。');
+  constructor(message = '磁盘上的配置已更改，草稿尚未保存。请先复制草稿，再刷新配置并合并修改。') {
+    super(message);
   }
 }
 
@@ -330,17 +330,32 @@ function resolveBackupPath(name: string): string {
   return path.join(getBackupsDir(), safeName);
 }
 
-export async function readBackupContent(name: string): Promise<string> {
-  return fs.readFile(resolveBackupPath(name), 'utf8');
+async function backupPlan(name: string) {
+  const raw = await fs.readFile(resolveBackupPath(name), 'utf8');
+  const current = (await readCurrentConfig()).content;
+  const effective = await withOverrides(raw);
+  return { current, effective, digest: digest(JSON.stringify([name, raw, current, effective])) };
+}
+
+export async function previewConfigBackup(name: string) {
+  const plan = await backupPlan(name);
+  const diff = await computeConfigDiff(plan.effective, name, plan.current);
+  return { ...diff, digest: plan.digest };
 }
 
 export async function restoreConfigBackup(
   name: string,
+  previewDigest: string,
   reloadMode: 'none' | 'hot' | 'restart' = 'hot',
 ): Promise<{ restored: string; reloadMessage?: string }> {
-  const content = await readBackupContent(name);
-  const res = await saveConfigContent(content, {
-    reloadMode,
+  const conflict = new ConfigConflictError('当前配置或备份已变化，请重新预览备份');
+  const plan = await backupPlan(name).catch((err) => {
+    if (err.code === 'ENOENT') throw conflict;
+    throw err;
+  });
+  if (plan.digest !== previewDigest) throw conflict;
+  const res = await saveConfigContent(plan.effective, {
+    reloadMode, expected: plan.current,
     backupLabel: 'pre-restore',
   });
   return {

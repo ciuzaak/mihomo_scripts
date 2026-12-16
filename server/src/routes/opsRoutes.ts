@@ -7,7 +7,7 @@ import { config } from '../config.js';
 import {
   computeConfigDiff,
   listConfigBackups,
-  readBackupContent,
+  previewConfigBackup,
   readCurrentConfig,
   restoreConfigBackup,
   saveConfigContent,
@@ -32,7 +32,7 @@ import {
   listSubscriptions,
   previewSubscriptionUpdate,
 } from '../ops/subscription.js';
-import { flagStatus, withOverrides } from '../ops/runtimeFlags.js';
+import { flagStatus } from '../ops/runtimeFlags.js';
 import { checkLatestRelease, rollbackKernelBinary, runKernelUpdate, type UpdateProgressEvent } from '../ops/updater.js';
 
 export function registerOpsRoutes(app: FastifyInstance): void {
@@ -205,8 +205,8 @@ export function registerOpsRoutes(app: FastifyInstance): void {
   app.get('/api/ops/config/backups/:name/diff', async (req, reply) => {
     const { name } = req.params as { name: string };
     try {
-      const content = await readBackupContent(name);
-      return await computeConfigDiff(await withOverrides(content), name);
+      reply.header('Cache-Control', 'no-store');
+      return await previewConfigBackup(name);
     } catch (err) {
       return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -214,10 +214,12 @@ export function registerOpsRoutes(app: FastifyInstance): void {
 
   app.post('/api/ops/config/backups/:name/restore', exclusive(async (req, reply) => {
     const { name } = req.params as { name: string };
-    const body = (req.body || {}) as { reloadMode?: 'none' | 'hot' | 'restart' };
+    const body = (req.body || {}) as { digest?: string; reloadMode?: 'none' | 'hot' | 'restart' };
+    if (typeof body.digest !== 'string') return reply.code(428).send({ error: '请先预览备份' });
     try {
-      return await restoreConfigBackup(name, body.reloadMode || 'hot');
+      return await restoreConfigBackup(name, body.digest, body.reloadMode || 'hot');
     } catch (err) {
+      if (err instanceof ConfigConflictError) return reply.code(409).send({ error: err.message });
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
   }));

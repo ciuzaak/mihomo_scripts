@@ -35,6 +35,8 @@ const zh = {
   'dock.theme.system': '自动',
   'dock.refresh': '刷新全局状态',
   'dock.refreshed': '状态已同步刷新',
+  'dock.incomplete': '状态刷新不完整，请检查内核及面板连接',
+  'dock.streamDown': '实时数据连接中断，部分指标不可用。正在重连…',
   'dock.loading': '正在连接 Mihomo Studio...',
 
   // Proxy Mode
@@ -330,7 +332,10 @@ const zh = {
   'ops.backupsTitle': '配置快照 ({n})',
   'ops.refresh': '刷新',
   'ops.backupsEmpty': '每次保存或更新订阅时会自动生成配置快照',
-  'ops.restoreBtn': '一键恢复',
+  'ops.discardDraft': '刷新会丢弃未保存的修改。确定要继续吗？',
+  'ops.draftPending': '当前有未保存的修改。请先保存草稿，或刷新后再恢复快照。',
+  'ops.previewBackup': '先点击 Diff 预览对应快照，再恢复。',
+  'ops.restoreBtn': '恢复',
   'ops.restored': '已恢复快照 {name}',
 
   // Formatters
@@ -381,6 +386,8 @@ const en: Record<MessageKey, string> = {
   'dock.theme.system': 'Auto',
   'dock.refresh': 'Refresh all state',
   'dock.refreshed': 'State synced',
+  'dock.incomplete': 'Refresh incomplete. Check the kernel and Studio connection.',
+  'dock.streamDown': 'Live metrics interrupted. Some readings are unavailable. Reconnecting…',
   'dock.loading': 'Connecting to Mihomo Studio...',
 
   // Proxy Mode
@@ -676,6 +683,9 @@ const en: Record<MessageKey, string> = {
   'ops.backupsTitle': 'Snapshots ({n})',
   'ops.refresh': 'Refresh',
   'ops.backupsEmpty': 'Snapshots are created automatically on every save or subscription update',
+  'ops.discardDraft': 'Discard your unsaved changes and reload the file?',
+  'ops.draftPending': 'Save your edits or reload the file before restoring a snapshot.',
+  'ops.previewBackup': 'Preview a snapshot with Diff before restoring it.',
   'ops.restoreBtn': 'Restore',
   'ops.restored': 'Restored snapshot {name}',
 

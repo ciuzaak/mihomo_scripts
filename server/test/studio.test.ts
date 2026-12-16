@@ -17,7 +17,7 @@ const { registerOpsRoutes } = await import('../src/routes/opsRoutes.js');
 const { registerMihomoProxy } = await import('../src/proxy.js');
 const { ensureSandboxInitialized, mockVersion } = await import('../src/ops/sandbox.js');
 const { readRuntimeLogTail, stopMihomo } = await import('../src/ops/process.js');
-const { saveConfigContent, restoreConfigBackup } = await import('../src/ops/configFile.js');
+const { saveConfigContent, previewConfigBackup, restoreConfigBackup } = await import('../src/ops/configFile.js');
 const subs = await import('../src/ops/subscription.js');
 const linux = process.platform === 'linux';
 
@@ -121,6 +121,29 @@ test('WS bridge survives missing and abnormal upstream close codes', { timeout: 
   }
 });
 
+test('REST and WebSocket proxy preserve the configured upstream path prefix', async (t) => {
+  await setup(t);
+  const upstream = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(upstream, 'listening');
+  t.after(() => upstream.close());
+  config.mihomoApiUrl = `http://127.0.0.1:${(upstream.address() as { port: number }).port}/edge/core`;
+  const app = await gateway(t);
+  const origin = await app.listen({ port: 0, host: '127.0.0.1' });
+  const paths: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    paths.push(url);
+    return Response.json({ version: 'v1' });
+  });
+  assert.equal((await app.inject('/mihomo/version?token=unused&x=1')).statusCode, 200);
+  assert.deepEqual(paths, [config.mihomoApiUrl + '/version?x=1']);
+  upstream.once('connection', (socket, req) => socket.send(req.url!));
+  const client = new WebSocket(origin.replace('http:', 'ws:') + '/mihomo/logs?level=info&token=unused', { origin });
+  try {
+    const [message] = await once(client, 'message');
+    assert.equal(message.toString(), '/edge/core/logs?level=info');
+  } finally { client.close(); }
+});
+
 test('refuse a pre-populated unknown sandbox executable or a linked directory', async (t) => {
   const dir = await setup(t);
   await fs.writeFile(path.join(dir, 'mihomo'), '#!/bin/bash\nexit 0\n', { mode: 0o700 });
@@ -165,18 +188,40 @@ test('failed restore preserves the only CLI backup and even the oldest retained 
   const log = path.join(dir, 'runtime.log');
   await fs.unlink(log);
   await fs.mkdir(log);
-  await assert.rejects(restoreConfigBackup('config.yaml.bak'), /应用失败/);
+  await assert.rejects(restoreConfigBackup('config.yaml.bak', (await previewConfigBackup('config.yaml.bak')).digest), /应用失败/);
   assert.equal(await fs.readFile(file + '.bak', 'utf8'), backup);
   const snapshots = path.join(getStudioDataDir(), 'backups');
   for (let n = 0; n < 20; n++) await fs.writeFile(path.join(snapshots, 'config-0' + n + '.yaml'), backup);
-  await assert.rejects(restoreConfigBackup('config-00.yaml'), /应用失败/);
+  await assert.rejects(restoreConfigBackup('config-00.yaml', (await previewConfigBackup('config-00.yaml')).digest), /应用失败/);
   assert.equal(await fs.readFile(file, 'utf8'), original);
   assert.equal(await fs.readFile(path.join(snapshots, 'config-00.yaml'), 'utf8'), backup);
   assert.equal((await fs.readdir(snapshots)).length, 20);
-  await restoreConfigBackup('config.yaml.bak', 'none');
+  await restoreConfigBackup('config.yaml.bak', (await previewConfigBackup('config.yaml.bak')).digest, 'none');
   assert.equal(await fs.readFile(file, 'utf8'), backup);
   assert.equal(await fs.readFile(file + '.bak', 'utf8'), original);
   assert.equal((await fs.readdir(snapshots)).length, 20);
+});
+
+test('restore rejects a changed source or changed destination and requires a current preview', async (t) => {
+  const dir = await setup(t);
+  const file = path.join(dir, 'config.yaml');
+  await fs.writeFile(file, 'mode: global');
+  await fs.writeFile(file + '.bak', 'mode: rule');
+  const app = await gateway(t);
+  const url = '/api/ops/config/backups/config.yaml.bak';
+  const preview = async () => (await app.inject(url + '/diff')).json().digest;
+  const restore = (digest?: string) => app.inject({ method: 'POST', url: url + '/restore',
+    payload: { digest, reloadMode: 'none' } });
+  assert.equal((await restore()).statusCode, 428);
+  const a = await preview();
+  await fs.writeFile(file + '.bak', 'mode: direct');
+  assert.equal((await restore(a)).statusCode, 409);
+  const b = await preview();
+  await fs.writeFile(file, 'mode: rule');
+  assert.equal((await restore(b)).statusCode, 409);
+  assert.equal(await fs.readFile(file, 'utf8'), 'mode: rule');
+  assert.equal((await restore(await preview())).statusCode, 200);
+  assert.equal(await fs.readFile(file, 'utf8'), 'mode: direct');
 });
 
 test('editor requires a fresh digest and cannot overwrite a subscription from another tab', async (t) => {

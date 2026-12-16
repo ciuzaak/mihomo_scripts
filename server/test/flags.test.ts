@@ -9,7 +9,7 @@ import yaml from 'js-yaml';
 delete process.env.HOST;
 const { config } = await import('../src/config.js');
 const { applyFlags, preferencesPath, readPreferences } = await import('../src/ops/runtimeFlags.js');
-const { saveConfigContent, updateRuntimeFlags, restoreConfigBackup } = await import('../src/ops/configFile.js');
+const { saveConfigContent, updateRuntimeFlags, previewConfigBackup, restoreConfigBackup } = await import('../src/ops/configFile.js');
 const { registerOpsRoutes } = await import('../src/routes/opsRoutes.js');
 const { previewSubscriptionUpdate, applySubscriptionUpdate } = await import('../src/ops/subscription.js');
 
@@ -120,7 +120,7 @@ test('editor cannot silently undo a pin and backup restore respects it', async (
   const { read } = await setup(t);
   await updateRuntimeFlags({ ipv6: false });
   await assert.rejects(saveConfigContent(baseline, { backupLabel: 'editor' }), /已固定/);
-  await restoreConfigBackup('config.yaml.bak', 'none');
+  await restoreConfigBackup('config.yaml.bak', (await previewConfigBackup('config.yaml.bak')).digest, 'none');
   assert.equal(await read(), applyFlags(baseline, { ipv6: false }));
 });
 

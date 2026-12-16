@@ -236,15 +236,15 @@ export const opsApi = {
     }),
   backups: () => request<{ backups: ConfigBackup[] }>('/api/ops/config/backups'),
   backupDiff: (name: string) =>
-    request<{ patch: string; addedLines: number; removedLines: number; changed: boolean }>(
+    request<{ digest: string; patch: string; addedLines: number; removedLines: number; changed: boolean }>(
       `/api/ops/config/backups/${encodeURIComponent(name)}/diff`,
     ),
-  restoreBackup: (name: string, reloadMode: 'none' | 'hot' | 'restart' = 'hot') =>
+  restoreBackup: (name: string, digest: string, reloadMode: 'none' | 'hot' | 'restart' = 'hot') =>
     request<{ restored: string; reloadMessage?: string }>(
       `/api/ops/config/backups/${encodeURIComponent(name)}/restore`,
       {
         method: 'POST',
-        body: JSON.stringify({ reloadMode }),
+        body: JSON.stringify({ digest, reloadMode }),
       },
     ),
   subscriptions: () => request<{ subscriptions: OpsSubscription[] }>('/api/ops/subscriptions'),

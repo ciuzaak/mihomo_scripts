@@ -174,8 +174,11 @@ export const ServerOpsView: React.FC = () => {
   const [saveOnly, setSaveOnly] = useState(false);
   const reloadMode = saveOnly ? 'none' : 'hot';
   const [configText, setConfigText] = useState('');
-  const [configMeta, setConfigMeta] = useState<{ digest: string; size: number; mtime: string | null } | null>(null);
-  const [editorDiff, setEditorDiff] = useState<{ patch: string; added: number; removed: number } | null>(null);
+  const [configMeta, setConfigMeta] = useState<{ original: string; digest: string; size: number; mtime: string | null } | null>(null);
+  const dirty = configMeta !== null && configText !== configMeta.original;
+  const [loadingConfig, setLoadingConfig] = useState(false);
+  const editorLocked = loadingConfig || busy !== null;
+  const [editorDiff, setEditorDiff] = useState<{ backup?: { name: string; digest: string }; patch: string; added: number; removed: number } | null>(null);
   const [backups, setBackups] = useState<ConfigBackup[]>([]);
 
   const refreshStatus = async () => {
@@ -197,14 +200,18 @@ export const ServerOpsView: React.FC = () => {
   };
 
   const loadConfigAndBackups = async () => {
+    setLoadingConfig(true);
     try {
       const [cfg, bks] = await Promise.all([opsApi.getConfig(), opsApi.backups()]);
-      setConfigText(cfg.content);
-      setConfigMeta({ digest: cfg.digest, size: cfg.size, mtime: cfg.mtime });
+      const original = cfg.content.replace(/\r\n?/g, '\n');
+      setConfigText(original);
+      setConfigMeta({ original, digest: cfg.digest, size: cfg.size, mtime: cfg.mtime });
       setBackups(bks.backups);
       setEditorDiff(null);
-    } catch {
-      // ignore
+    } catch (err) {
+      pushToast({ kind: 'error', title: t('ops.opFailed'), detail: String(err) });
+    } finally {
+      setLoadingConfig(false);
     }
   };
 
@@ -214,7 +221,7 @@ export const ServerOpsView: React.FC = () => {
 
   useEffect(() => {
     if (tab === 'subscriptions') void loadSubscriptions();
-    if (tab === 'editor') void loadConfigAndBackups();
+    if (tab === 'editor' && !dirty && !editorLocked) void loadConfigAndBackups();
   }, [tab]);
 
   useEffect(() => {
@@ -798,7 +805,7 @@ export const ServerOpsView: React.FC = () => {
               <div className="text-[11px] text-[var(--text-muted)]">{t('ops.status')}</div>
               <div className="text-sm font-semibold mt-1.5 flex items-center gap-1.5">
                 {releaseCheck ? (
-                  releaseCheck.updateAvailable ? (
+                  (processStatus?.version ?? releaseCheck.currentVersion) !== releaseCheck.latestVersion ? (
                     <span className="text-amber-500">
                       {t('ops.canUpgrade', { ver: releaseCheck.latestVersion })}
                     </span>
@@ -825,7 +832,7 @@ export const ServerOpsView: React.FC = () => {
               variant="primary"
               icon={<CloudDownload className="w-3.5 h-3.5" />}
               loading={busy === 'update'}
-              disabled={busy !== null}
+              disabled={busy !== null || Boolean(releaseCheck && processStatus?.version === releaseCheck.latestVersion)}
               onConfirm={handleStartKernelUpdate}
             />
 
@@ -926,7 +933,7 @@ export const ServerOpsView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  disabled={busy !== null || !configMeta}
+                  disabled={editorLocked || !configMeta}
                   onClick={() =>
                     runOp('save-cfg', async () => {
                       if (!configMeta) throw new Error(t('ops.refresh'));
@@ -943,7 +950,9 @@ export const ServerOpsView: React.FC = () => {
               </div>
             </div>
 
-            <YamlEditor value={configText} onChange={setConfigText} dark={resolvedTheme === 'dark'} />
+            <div inert={editorLocked || !configMeta} aria-busy={editorLocked}>
+              <YamlEditor value={configText} onChange={setConfigText} dark={resolvedTheme === 'dark'} />
+            </div>
 
             {editorDiff && (
               <DiffViewer
@@ -963,13 +972,19 @@ export const ServerOpsView: React.FC = () => {
               </h3>
               <button
                 type="button"
-                onClick={() => void loadConfigAndBackups()}
+                disabled={editorLocked}
+                onClick={() => {
+                  if (!dirty || window.confirm(t('ops.discardDraft'))) void loadConfigAndBackups();
+                }}
                 className="text-xs text-[var(--text-muted)] hover:text-indigo-500 cursor-pointer"
               >
                 {t('ops.refresh')}
               </button>
             </div>
 
+            <p className="text-xs text-[var(--text-muted)]">
+              {t(dirty ? 'ops.draftPending' : 'ops.previewBackup')}
+            </p>
             <div className="space-y-2 max-h-[460px] overflow-y-auto">
               {backups.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[var(--text-muted)]">
@@ -991,13 +1006,21 @@ export const ServerOpsView: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
+                        disabled={editorLocked}
                         onClick={async () => {
-                          const d = await opsApi.backupDiff(bk.name);
-                          setEditorDiff({
-                            patch: d.patch,
-                            added: d.addedLines,
-                            removed: d.removedLines,
-                          });
+                          setBusy('preview-backup');
+                          setEditorDiff(null);
+                          try {
+                            const d = await opsApi.backupDiff(bk.name);
+                            setEditorDiff({
+                              backup: { name: bk.name, digest: d.digest },
+                              patch: d.patch, added: d.addedLines, removed: d.removedLines,
+                            });
+                          } catch (err) {
+                            pushToast({ kind: 'error', title: t('ops.opFailed'), detail: String(err) });
+                          } finally {
+                            setBusy(null);
+                          }
                         }}
                         className="px-2.5 py-1 rounded-lg bg-[var(--bg-surface-strong)] text-[11px] font-medium cursor-pointer"
                       >
@@ -1005,14 +1028,17 @@ export const ServerOpsView: React.FC = () => {
                       </button>
                       <button
                         type="button"
+                        disabled={editorLocked || dirty || editorDiff?.backup?.name !== bk.name}
                         onClick={() =>
                           runOp(`restore-${bk.name}`, async () => {
-                            const res = await opsApi.restoreBackup(bk.name, reloadMode);
+                            if (editorDiff?.backup?.name !== bk.name) throw new Error(t('ops.previewBackup'));
+                            setEditorDiff(null);
+                            const res = await opsApi.restoreBackup(bk.name, editorDiff.backup.digest, reloadMode);
                             await loadConfigAndBackups();
                             return saveOnly ? t('ops.savedOnly') : t('ops.restored', { name: res.restored });
                           })
                         }
-                        className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         {t(saveOnly ? 'ops.restoreOnly' : 'ops.restoreBtn')}
                       </button>

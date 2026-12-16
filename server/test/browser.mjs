@@ -26,6 +26,8 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   let generation = 0;
   ws.on('connection', (client, req) => {
     client.endpoint = req.url.split('?')[0];
+    if (client.endpoint === '/traffic') client.send(JSON.stringify({ up: 4096, down: 8192 }));
+    if (client.endpoint === '/memory') client.send(JSON.stringify({ inuse: 4096 }));
     if (client.endpoint === '/connections') {
       client.frame = (seq) => client.send(JSON.stringify({
         downloadTotal: 1, uploadTotal: 0,
@@ -95,6 +97,13 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await button('Unlock Studio').click();
   await page.locator('html[data-mode="direct"]').waitFor();
   await page.getByText('Active Exit:', { exact: true }).locator('..').getByText('DIRECT', { exact: true }).waitFor();
+  await page.getByText('8.0 KB/s', { exact: true }).first().waitFor();
+  for (const client of ws.clients) if (client.endpoint === '/traffic') client.terminate();
+  const down = page.getByText(/Live metrics interrupted/);
+  await down.waitFor();
+  await page.getByText('8.0 KB/s', { exact: true }).first().waitFor({ state: 'hidden' });
+  await down.waitFor({ state: 'hidden' });
+  await page.getByText('8.0 KB/s', { exact: true }).first().waitFor();
   await nav('Rules');
   await page.getByText('RULE-SET', { exact: true }).waitFor();
   await button('Simulate').click();
@@ -173,6 +182,9 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await editor.click();
   await page.keyboard.press('Control+a');
   await page.keyboard.insertText('mode: direct');
+  await button('Service & Runtime').click();
+  await button('YAML & Backups').click();
+  assert.match(await editor.innerText(), /direct/);
   const configFile = path.join(dir, 'config.yaml');
   await fs.writeFile(configFile, 'mode: rule\n');
   const conflict = page.waitForResponse((res) => res.url().endsWith('/api/ops/config') && res.request().method() === 'PUT');
@@ -180,6 +192,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   assert.equal((await conflict).status(), 409);
   assert.match(await editor.innerText(), /direct/);
   assert.equal(await fs.readFile(configFile, 'utf8'), 'mode: rule\n');
+  page.once('dialog', (d) => d.accept());
   await button('Refresh').click();
   await editor.getByText('rule', { exact: false }).first().waitFor();
   const logBefore = await fs.readFile(logPath, 'utf8');
@@ -193,9 +206,23 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await editor.click();
   await page.keyboard.press('Control+a');
   await page.keyboard.insertText('mode: direct');
-  await diskOnly(button('Save Only'), '/api/ops/config');
+  let releaseSave;
+  const waitForRelease = new Promise((resolve) => { releaseSave = resolve; });
+  await page.route('**/api/ops/config', async (route) => {
+    if (route.request().method() === 'PUT') await waitForRelease;
+    await route.continue();
+  });
+  const saving = diskOnly(button('Save Only'), '/api/ops/config');
+  await page.locator('[inert] .cm-content').waitFor({ state: 'attached' });
+  releaseSave();
+  await saving;
+  await page.locator('[inert] .cm-content').waitFor({ state: 'detached' });
   assert.match(await fs.readFile(configFile, 'utf8'), /mode: direct/);
-  await diskOnly(button('Restore File Only').first(), '/restore');
+  const legacyRow = page.getByText('config.yaml.bak', { exact: true }).locator('..');
+  const restore = legacyRow.getByRole('button', { name: 'Restore File Only' });
+  assert.equal(await restore.isDisabled(), true);
+  await legacyRow.getByRole('button', { name: 'Diff', exact: true }).click();
+  await diskOnly(restore, '/restore');
   assert.equal(await fs.readFile(configFile, 'utf8'), 'mode: rule\n');
   await button('Subscriptions').click();
   await button('Preview Diff').click();
@@ -204,6 +231,25 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   // Wait for runOp's status refresh before simulating a new expired session.
   await page.locator('button:enabled').filter({ hasText: /^Preview Diff$/ }).waitFor();
   assert.equal(await fs.readFile(logPath, 'utf8'), logBefore);
+  await page.route('**/api/ops/update/check', (route) => route.fulfill({
+    json: { latestVersion: 'v2.0.0', currentVersion: 'v1.0.0', updateAvailable: true },
+  }));
+  let version = 'v1.0.0';
+  await page.route('**/api/ops/status', (route) => route.fulfill({
+    json: { opsMode: 'sandbox', mihomoDir: dir, version, running: false, cacheFiles: {} },
+  }));
+  await button('Kernel Updater').click();
+  await button('Check Latest').click();
+  await page.getByText('Upgrade available: v2.0.0', { exact: true }).waitFor();
+  version = 'v2.0.0';
+  await page.getByTitle('Refresh all state').click();
+  await page.getByText('Up to date', { exact: true }).waitFor();
+  version = 'v1.0.0';
+  await page.getByTitle('Refresh all state').click();
+  await page.getByText('Upgrade available: v2.0.0', { exact: true }).waitFor();
+  await page.route('**/api/ops/status', (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await page.getByTitle('Refresh all state').click();
+  await page.getByText(/Refresh incomplete/).waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem('mihomo-studio-token')), null);
   assert.ok(!urls.some((url) => /[?&]token=/.test(url)));
   await page.route('**/api/ops/status', (route) => route.fulfill({ status: 401, json: { authRequired: true } }));
