@@ -31,7 +31,9 @@ import {
   deleteSubscription,
   listSubscriptions,
   previewSubscriptionUpdate,
+  updateSubscription,
 } from '../ops/subscription.js';
+import { matchRouteLocally, type RouteRuleInput } from '../ops/routeLab.js';
 import { flagStatus } from '../ops/runtimeFlags.js';
 import { checkLatestRelease, rollbackKernelBinary, runKernelUpdate, type UpdateProgressEvent } from '../ops/updater.js';
 
@@ -238,6 +240,16 @@ export function registerOpsRoutes(app: FastifyInstance): void {
     }
   }));
 
+  app.put('/api/ops/subscriptions/:id', exclusive(async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body || {}) as { name?: string; url?: string };
+    try {
+      return await updateSubscription(id, body.name || '', body.url || '');
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  }));
+
   app.delete('/api/ops/subscriptions/:id', exclusive(async (req, reply) => {
     const { id } = req.params as { id: string };
     try {
@@ -269,6 +281,24 @@ export function registerOpsRoutes(app: FastifyInstance): void {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
   }));
+
+  app.post('/api/ops/route-lab/match', async (req, reply) => {
+    const body = (req.body || {}) as {
+      domain?: string;
+      rules?: RouteRuleInput[];
+      ips?: string[];
+    };
+    if (typeof body.domain !== 'string' || !Array.isArray(body.rules) ||
+        body.rules.some((rule) => typeof rule?.type !== 'string' || typeof rule.proxy !== 'string' ||
+          (rule.payload != null && typeof rule.payload !== 'string'))) {
+      return reply.code(400).send({ error: '缺少 domain 或 rules 参数' });
+    }
+    return matchRouteLocally(
+      body.domain,
+      body.rules,
+      Array.isArray(body.ips) ? body.ips.filter((x): x is string => typeof x === 'string') : [],
+    );
+  });
 
   // Kernel Updater
   app.get('/api/ops/update/check', async (_req, reply) => {

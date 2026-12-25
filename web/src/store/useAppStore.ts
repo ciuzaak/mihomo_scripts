@@ -61,6 +61,9 @@ interface AppState {
   mihomoVersion: MihomoVersion | null;
   setMihomoVersion: (v: MihomoVersion | null) => void;
 
+  apiOnline: boolean | null;
+  setApiOnline: (online: boolean) => void;
+
   mihomoConfig: MihomoConfig | null;
   setMihomoConfig: (c: MihomoConfig | null) => void;
 
@@ -90,9 +93,13 @@ interface AppState {
   favorites: string[];
   toggleFavorite: (name: string) => void;
 
-  // Delay test URL setting
+  // Delay test URL & timeout settings
   delayTestUrl: string;
   setDelayTestUrl: (url: string) => void;
+  delayTestTimeout: number;
+  setDelayTestTimeout: (ms: number) => void;
+  autoCloseOnSwitch: boolean;
+  setAutoCloseOnSwitch: (enabled: boolean) => void;
 
   // Toasts
   toasts: ToastItem[];
@@ -102,6 +109,8 @@ interface AppState {
 
 const FAV_KEY = 'mihomo-studio-favorites';
 const TEST_URL_KEY = 'mihomo-studio-delay-url';
+const TEST_TIMEOUT_KEY = 'mihomo-studio-delay-timeout';
+const AUTO_CLOSE_KEY = 'mihomo-studio-auto-close';
 
 function loadFavorites(): string[] {
   try {
@@ -145,6 +154,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   mihomoVersion: null,
   setMihomoVersion: (mihomoVersion) => set({ mihomoVersion }),
+
+  apiOnline: null,
+  setApiOnline: (apiOnline) => set({ apiOnline }),
 
   mihomoConfig: null,
   setMihomoConfig: (mihomoConfig) => {
@@ -205,6 +217,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   setDelayTestUrl: (url) => {
     localStorage.setItem(TEST_URL_KEY, url);
     set({ delayTestUrl: url });
+  },
+  delayTestTimeout: (() => {
+    const raw = Number(localStorage.getItem(TEST_TIMEOUT_KEY));
+    return Number.isFinite(raw) && raw >= 500 && raw <= 30000 ? raw : 5000;
+  })(),
+  setDelayTestTimeout: (ms) => {
+    const clamped = Math.max(500, Math.min(30000, Math.round(ms)));
+    localStorage.setItem(TEST_TIMEOUT_KEY, String(clamped));
+    set({ delayTestTimeout: clamped });
+  },
+  autoCloseOnSwitch: localStorage.getItem(AUTO_CLOSE_KEY) === 'true',
+  setAutoCloseOnSwitch: (enabled) => {
+    localStorage.setItem(AUTO_CLOSE_KEY, String(enabled));
+    set({ autoCloseOnSwitch: enabled });
   },
 
   toasts: [],
@@ -289,7 +315,15 @@ let selectionQueue = Promise.resolve();
 export function selectAndVerifyProxy(group: string, name: string) {
   const { authStatus } = useAppStore.getState();
   const write = selectionQueue.then(async () => {
-    if (!authStatus || useAppStore.getState().authStatus !== authStatus) throw new Error('会话已变更');
+    const state = useAppStore.getState();
+    if (!authStatus || state.authStatus !== authStatus) throw new Error('会话已变更');
+    // Snapshot inside the queue, before the PUT. Connections created after it
+    // may already use the new node and must never be included in this batch.
+    const previous = state.proxies[group]?.now;
+    const snapshot = state.autoCloseOnSwitch && previous && previous !== name
+      ? await mihomoApi.connections().catch(() => null) : null;
+    const targets = (snapshot?.connections ?? []).filter((c) => c.chains.includes(group));
+    if (useAppStore.getState().authStatus !== authStatus) throw new Error('会话已变更');
     proxyRevision++;
     try {
       await mihomoApi.selectProxy(group, name);
@@ -299,9 +333,12 @@ export function selectAndVerifyProxy(group: string, name: string) {
       }
       throw error;
     }
-    if (useAppStore.getState().authStatus !== authStatus) return false;
+    if (useAppStore.getState().authStatus !== authStatus) return { verified: false, closedCount: 0 };
     const nodes = await refreshProxies().catch(() => null);
-    return nodes?.[group]?.now === name;
+    const verified = nodes?.[group]?.now === name;
+    if (!verified || useAppStore.getState().authStatus !== authStatus) return { verified: false, closedCount: 0 };
+    const results = await Promise.allSettled(targets.map((c) => mihomoApi.closeConnection(c.id)));
+    return { verified, closedCount: results.filter((r) => r.status === 'fulfilled').length };
   });
   selectionQueue = write.then(() => {}, () => {});
   return write;

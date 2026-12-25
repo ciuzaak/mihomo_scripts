@@ -207,10 +207,11 @@ export const CommandPalette: React.FC = () => {
           run: async () => {
             setCommandPaletteOpen(false);
             try {
-              const verified = await selectAndVerifyProxy(primaryGroup.name, nodeName);
+              const { verified, closedCount } = await selectAndVerifyProxy(primaryGroup.name, nodeName);
               pushToast({
                 kind: verified ? 'success' : 'warning',
                 title: t(verified ? 'proxies.switched' : 'proxies.unverified', { group: primaryGroup.name, node: nodeName }),
+                detail: closedCount > 0 ? t('proxies.closedOnSwitch', { n: closedCount }) : undefined,
               });
             } catch (err) {
               pushToast({

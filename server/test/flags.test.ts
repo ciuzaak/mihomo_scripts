@@ -116,10 +116,15 @@ test('failed subscription reload does not replace overrides or the reset baselin
   assert.deepEqual(await gateway(t).get(), before);
 });
 
-test('editor cannot silently undo a pin and backup restore respects it', async (t) => {
+test('editor auto-syncs modified pinned flags while backup restore keeps active pins', async (t) => {
   const { read } = await setup(t);
   await updateRuntimeFlags({ ipv6: false });
-  await assert.rejects(saveConfigContent(baseline, { backupLabel: 'editor' }), /已固定/);
+  const saved = await saveConfigContent(baseline, { backupLabel: 'editor' });
+  assert.deepEqual(saved.syncedFlags, ['ipv6']);
+  assert.equal((await readPreferences())?.overrides.ipv6, true);
+  assert.equal(await read(), baseline);
+
+  await updateRuntimeFlags({ ipv6: false });
   await restoreConfigBackup('config.yaml.bak', (await previewConfigBackup('config.yaml.bak')).digest, 'none');
   assert.equal(await read(), applyFlags(baseline, { ipv6: false }));
 });

@@ -15,6 +15,30 @@ const HOP_BY_HOP = new Set([
   'content-length',
 ]);
 
+export function computeProxyTimeoutMs(reqUrl: string): number {
+  const pathOnly = reqUrl.replace(/^\/mihomo/, '').split('?')[0] || '/';
+  if (
+    pathOnly === '/configs/geo' ||
+    pathOnly.startsWith('/upgrade') ||
+    pathOnly.startsWith('/providers/')
+  ) {
+    return 120_000;
+  }
+  if (pathOnly.endsWith('/delay')) {
+    try {
+      const u = new URL(reqUrl, 'http://localhost');
+      const raw = Number(u.searchParams.get('timeout'));
+      if (Number.isFinite(raw) && raw > 0) {
+        return Math.max(15_000, Math.min(120_000, raw + 10_000));
+      }
+    } catch {
+      // ignore
+    }
+    return 20_000;
+  }
+  return 12_000;
+}
+
 function buildUpstreamUrl(reqUrl: string, ws = false): string {
   const stripped = reqUrl.replace(/^\/mihomo/, '') || '/';
   // Collapse leading slashes to prevent protocol-relative URLs (e.g. //evil.com)
@@ -127,7 +151,7 @@ export function registerMihomoProxy(app: FastifyInstance): void {
     }
 
     const controller = new AbortController();
-    const timeoutMs = req.url.includes('/delay') ? 15000 : 12000;
+    const timeoutMs = computeProxyTimeoutMs(req.url);
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(upstreamUrl, {

@@ -6,11 +6,16 @@ import { oneDark } from '@codemirror/theme-one-dark';
 import { motion } from 'motion/react';
 import {
   CheckCircle2,
+  ChevronDown,
   CloudDownload,
+  Compass,
+  Eraser,
   ExternalLink,
   FileCode2,
   FolderSync,
+  Globe2,
   History,
+  Pencil,
   Play,
   Plus,
   Power,
@@ -18,11 +23,12 @@ import {
   RotateCcw,
   Save,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { HoldToConfirm } from '../components/HoldToConfirm';
-import { opsApi, type FlagChanges, type RuntimeSettings } from '../lib/api';
+import { mihomoApi, opsApi, type FlagChanges, type RuntimeSettings } from '../lib/api';
 import { formatBytes, formatDuration, formatExpireDays, formatRelativeTime } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { refreshDashboard, refreshProcessStatus, useAppStore } from '../store/useAppStore';
@@ -137,6 +143,8 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
     processStatus,
     dashboardRevision,
     authStatus,
+    mihomoConfig,
+    setMihomoConfig,
     resolvedTheme,
     pushToast,
   } = useAppStore();
@@ -144,6 +152,7 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
 
   const [tab, setTab] = useState<OpsTab>('service');
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<RuntimeSettings | null>(null);
   const [settingsError, setSettingsError] = useState(false);
@@ -154,6 +163,9 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
   const [subs, setSubs] = useState<OpsSubscription[]>([]);
   const [newSubName, setNewSubName] = useState('');
   const [newSubUrl, setNewSubUrl] = useState('');
+  const [editingSubId, setEditingSubId] = useState<string | null>(null);
+  const [editSubName, setEditSubName] = useState('');
+  const [editSubUrl, setEditSubUrl] = useState('');
   const [subPreview, setSubPreview] = useState<{
     subId: string;
     digest: string;
@@ -320,8 +332,40 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
     }
   };
 
+  const runLivePatch = async (key: string, patch: Record<string, unknown>) => {
+    await runOp(key, async () => {
+      await mihomoApi.patchConfigs(patch);
+      const refreshed = await mihomoApi.configs().catch(() => null);
+      if (refreshed) setMihomoConfig(refreshed);
+      return t('ops.liveSaved');
+    });
+  };
+
+  const refreshAllRuleProviders = async () => {
+    const provRes = await mihomoApi.ruleProviders();
+    const updatable = Object.values(provRes.providers || {}).filter(
+      (p) => p.vehicleType !== 'Inline' && p.vehicleType !== 'Compatible',
+    );
+    const results = await Promise.allSettled(
+      updatable.map((p) => mihomoApi.updateRuleProvider(p.name)),
+    );
+    const ok = results.filter((r) => r.status === 'fulfilled').length;
+    return { ok, total: updatable.length };
+  };
+
+  const handleSaveEditSub = async (subId: string) => {
+    if (!editSubName.trim() || !editSubUrl.trim()) return;
+    await runOp(`edit-sub-${subId}`, async () => {
+      await opsApi.updateSubscription(subId, editSubName.trim(), editSubUrl.trim());
+      setEditingSubId(null);
+      await loadSubscriptions();
+      return t('ops.subUpdated');
+    });
+  };
+
   const handleStartKernelUpdate = () => {
     if (busy || updateCleanupRef.current) return;
+    setConfirmAction(null);
     setBusy('update');
     setUpdateProgress({ stage: 'checking', percent: 3, message: 'Connecting...' });
     updateCleanupRef.current = opsApi.streamKernelUpdate((ev) => {
@@ -458,27 +502,33 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
               </div>
             </div>
 
-            {processStatus && (
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="text-[var(--text-muted)]">{t('ops.cacheFiles')}</span>
-                {(
-                  [
-                    ['rule_provider', processStatus.cacheFiles.ruleProvider],
-                    ['ASN.mmdb', processStatus.cacheFiles.asnMmdb],
-                    ['geoip.metadb', processStatus.cacheFiles.geoipMetadb],
-                  ] as const
-                ).map(([name, exists]) => (
-                  <span
-                    key={name}
-                    className={`px-2 py-0.5 rounded-md font-mono-num ${
-                      exists
-                        ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
-                        : 'bg-[var(--bg-subtle)] text-[var(--text-muted)] line-through'
-                    }`}
-                  >
-                    {name}
-                  </span>
-                ))}
+            {processStatus?.dataFiles && processStatus.dataFiles.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  {t('ops.cacheFiles')}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                  {processStatus.dataFiles.map((df) => (
+                    <div
+                      key={df.name}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-subtle)] font-mono-num"
+                    >
+                      <span
+                        className={`truncate ${
+                          df.exists ? 'text-[var(--text-primary)] font-medium' : 'text-[var(--text-muted)] line-through'
+                        }`}
+                      >
+                        {df.name}
+                        {df.fileCount !== undefined && df.exists ? ` (${t('ops.fileCount', { n: df.fileCount })})` : ''}
+                      </span>
+                      <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                        {df.exists
+                          ? `${formatBytes(df.size)} · ${formatRelativeTime(df.mtime, lang)}`
+                          : t('ops.missingFile')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -510,25 +560,38 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
                 <span>{t('ops.btnReload')}</span>
               </button>
 
-              <HoldToConfirm
-                label={t('ops.btnRestart')}
-                holdingLabel={t('ops.btnRestartHold')}
-                variant="warning"
-                loading={busy === 'restart'}
-                icon={<RotateCcw className="w-3.5 h-3.5" />}
-                onConfirm={() => runOp('restart', async () => (await opsApi.restart(false)).message)}
-              />
-
-              <HoldToConfirm
-                label={t('ops.btnFlushRestart')}
-                holdingLabel={t('ops.btnFlushRestartHold')}
-                variant="warning"
-                loading={busy === 'restart-flush'}
-                icon={<Trash2 className="w-3.5 h-3.5" />}
-                onConfirm={() =>
-                  runOp('restart-flush', async () => (await opsApi.restart(true)).message)
-                }
-              />
+              {confirmAction === 'restart' ? (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/12 border border-amber-500/30 text-xs">
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      setConfirmAction(null);
+                      void runOp('restart', async () => (await opsApi.restart(false)).message);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 text-white font-semibold cursor-pointer"
+                  >
+                    {t('ops.btnRestart')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction(null)}
+                    className="px-2 py-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    {t('ops.collapse')}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => setConfirmAction('restart')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/25 text-amber-700 dark:text-amber-300 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 ${busy === 'restart' ? 'animate-spin' : ''}`} />
+                  <span>{t('ops.btnRestart')}</span>
+                </button>
+              )}
 
               {processStatus?.running && (
                 <HoldToConfirm
@@ -541,6 +604,115 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
                 />
               )}
             </div>
+
+            {/* Online Zero-Downtime Refresh (Replaces flush in normal usage) */}
+            <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+              <div>
+                <div className="text-xs font-bold text-[var(--text-primary)]">
+                  {t('ops.onlineRefreshTitle')}
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  {t('ops.onlineRefreshSub')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    runOp('refresh-all', async () => {
+                      await mihomoApi.updateGeo();
+                      const { ok, total } = await refreshAllRuleProviders();
+                      const caches = await Promise.allSettled([mihomoApi.flushDns(), mihomoApi.flushFakeIp()]);
+                      for (const result of caches) {
+                        if (result.status === 'rejected') throw result.reason;
+                      }
+                      return t('overview.refreshAllDone', { ok, total });
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className={`w-3.5 h-3.5 ${busy === 'refresh-all' ? 'animate-spin' : ''}`} />
+                  <span>{t('ops.btnRefreshAll')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    runOp('refresh-rules', async () => {
+                      const { ok, total } = await refreshAllRuleProviders();
+                      return t('rules.providersAllUpdated', { ok, total });
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-indigo-500/12 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                  <span>{t('ops.btnRefreshRules')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    runOp('refresh-geo', async () => {
+                      await mihomoApi.updateGeo();
+                      return t('overview.geoDone');
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-cyan-500/12 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Globe2 className="w-3.5 h-3.5" />
+                  <span>{t('ops.btnRefreshGeo')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    runOp('flush-dns', async () => {
+                      await mihomoApi.flushDns();
+                      return t('overview.dnsDone');
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-amber-500/12 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Eraser className="w-3.5 h-3.5" />
+                  <span>{t('ops.btnFlushDns')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    runOp('flush-fakeip', async () => {
+                      await mihomoApi.flushFakeIp();
+                      return t('overview.fakeIpDone');
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-amber-500/12 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t('ops.btnFlushFakeIp')}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Emergency Flush & Restart folded away */}
+            <details className="pt-2 border-t border-[var(--border-subtle)] text-xs">
+              <summary className="cursor-pointer text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 select-none">
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>{t('ops.advancedRecovery')}</span>
+              </summary>
+              <div className="pt-2.5">
+                <HoldToConfirm
+                  label={t('ops.btnFlushRestart')}
+                  holdingLabel={t('ops.btnFlushRestartHold')}
+                  variant="warning"
+                  loading={busy === 'restart-flush'}
+                  icon={<Trash2 className="w-3.5 h-3.5" />}
+                  onConfirm={() =>
+                    runOp('restart-flush', async () => (await opsApi.restart(true)).message)
+                  }
+                />
+              </div>
+            </details>
           </div>
 
           <div className="bento-card p-5 space-y-4">
@@ -618,6 +790,72 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
               </div>
             )}
             <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">{t('ops.flagsHint')}</p>
+
+            {mihomoConfig && (
+              <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
+                <div>
+                  <h4 className="font-display font-bold text-xs flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-500" />
+                    <span>{t('ops.liveRuntimeTitle')}</span>
+                  </h4>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">{t('ops.liveRuntimeSub')}</p>
+                </div>
+
+                {mihomoConfig.tun && (
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)]">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      {t('ops.liveTun')}
+                      {mihomoConfig.tun.stack && (
+                        <span className="ml-2 text-[10px] font-mono-num text-[var(--text-muted)]">
+                          {mihomoConfig.tun.stack}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={t('ops.liveTun')}
+                      aria-checked={Boolean(mihomoConfig.tun.enable)}
+                      disabled={busy !== null || authStatus?.readOnlyProxy}
+                      onClick={() =>
+                        void runLivePatch('live-tun', {
+                          tun: { enable: !mihomoConfig.tun?.enable },
+                        })
+                      }
+                      className={`shrink-0 w-10 h-5.5 rounded-full p-0.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                        mihomoConfig.tun.enable ? 'bg-indigo-500' : 'bg-slate-400/40'
+                      }`}
+                    >
+                      <div
+                        className={`w-4.5 h-4.5 rounded-full bg-white shadow transition-transform ${
+                          mihomoConfig.tun.enable ? 'translate-x-4.5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)]">
+                  <span className="text-xs font-medium text-[var(--text-primary)]">
+                    {t('ops.liveLogLevel')}
+                  </span>
+                  <select
+                    value={(mihomoConfig['log-level'] || 'info').toLowerCase()}
+                    disabled={busy !== null || authStatus?.readOnlyProxy}
+                    onChange={(e) =>
+                      void runLivePatch('live-loglevel', { 'log-level': e.target.value })
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-[var(--bg-surface-strong)] border border-[var(--border-subtle)] text-xs font-mono-num outline-none cursor-pointer disabled:opacity-50"
+                  >
+                    <option value="debug">debug</option>
+                    <option value="info">info</option>
+                    <option value="warning">warning</option>
+                    <option value="error">error</option>
+                    <option value="silent">silent</option>
+                  </select>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -656,32 +894,80 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
 
               return (
                 <div key={s.id} className="bento-card p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold truncate">{s.name}</div>
-                      <div className="text-[11px] font-mono-num text-[var(--text-muted)] truncate mt-0.5">
-                        {s.maskedUrl}
-                      </div>
-                      <div className="text-[10px] text-[var(--text-muted)] mt-1">
-                        {t('ops.subLastUpdate', { time: formatRelativeTime(s.lastUpdated, lang) })}
+                  {editingSubId === s.id ? (
+                    <div className="space-y-2">
+                      <input
+                        value={editSubName}
+                        onChange={(e) => setEditSubName(e.target.value)}
+                        placeholder={t('ops.subNamePh')}
+                        className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs outline-none"
+                      />
+                      <input
+                        value={editSubUrl}
+                        onChange={(e) => setEditSubUrl(e.target.value)}
+                        placeholder={t('ops.subUrlPh')}
+                        className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-mono-num outline-none"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => void handleSaveEditSub(s.id)}
+                          className="px-3 py-1.5 rounded-xl bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          {t('proxies.save')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingSubId(null)}
+                          className="px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] text-xs cursor-pointer"
+                        >
+                          {t('ops.collapse')}
+                        </button>
                       </div>
                     </div>
-                    {!s.fromEnv && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runOp(`del-${s.id}`, async () => {
-                            await opsApi.deleteSubscription(s.id);
-                            await loadSubscriptions();
-                            return t('ops.subRemoved');
-                          })
-                        }
-                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
+                  ) : (
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold truncate">{s.name}</div>
+                        <div className="text-[11px] font-mono-num text-[var(--text-muted)] truncate mt-0.5">
+                          {s.maskedUrl}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)] mt-1">
+                          {t('ops.subLastUpdate', { time: formatRelativeTime(s.lastUpdated, lang) })}
+                        </div>
+                      </div>
+                      {!s.fromEnv && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSubId(s.id);
+                              setEditSubName(s.name);
+                              setEditSubUrl(s.url);
+                            }}
+                            title={t('ops.subEdit')}
+                            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-indigo-500 hover:bg-indigo-500/10 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              runOp(`del-${s.id}`, async () => {
+                                await opsApi.deleteSubscription(s.id);
+                                await loadSubscriptions();
+                                return t('ops.subRemoved');
+                              })
+                            }
+                            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {total > 0 && (
                     <div className="space-y-1">
@@ -710,26 +996,37 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
                     <button
                       type="button"
                       disabled={busy !== null}
-                      onClick={() => void handlePreviewSub(s.id)}
-                      className="px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-indigo-500/12 text-xs font-semibold cursor-pointer"
-                    >
-                      {busy === `preview-${s.id}` ? t('ops.subPreviewing') : t('ops.subPreview')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy !== null || !subPreview?.valid || subPreview.subId !== s.id}
                       onClick={() =>
                         runOp(`apply-${s.id}`, async () => {
-                          if (!subPreview?.valid || subPreview.subId !== s.id) throw new Error(t('ops.subPreview'));
+                          const matchedDigest =
+                            subPreview?.valid && subPreview.subId === s.id
+                              ? subPreview.digest
+                              : undefined;
                           setSubPreview(null);
-                          const res = await opsApi.applySubscription({ id: s.id, digest: subPreview.digest, reloadMode });
+                          const res = await opsApi.applySubscription({
+                            id: s.id,
+                            ...(matchedDigest ? { digest: matchedDigest } : {}),
+                            reloadMode,
+                          });
                           await loadSubscriptions();
                           return saveOnly ? t('ops.savedOnly') : t('ops.subApplied', { bak: res.backupName || 'bak' });
                         })
                       }
                       className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                     >
-                      {t(saveOnly ? 'ops.fetchOnly' : 'ops.subApply')}
+                      {saveOnly
+                        ? t('ops.fetchOnly')
+                        : subPreview?.valid && subPreview.subId === s.id
+                          ? t('ops.subApplyPreviewed')
+                          : t('ops.subApply')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void handlePreviewSub(s.id)}
+                      className="px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-indigo-500/12 text-xs font-semibold cursor-pointer"
+                    >
+                      {busy === `preview-${s.id}` ? t('ops.subPreviewing') : t('ops.subPreview')}
                     </button>
                   </div>
                 </div>
@@ -844,33 +1141,85 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <HoldToConfirm
-              label={
-                releaseCheck
-                  ? t('ops.upgradeTo', { ver: releaseCheck.latestVersion })
-                  : t('ops.upgradeCheck')
-              }
-              holdingLabel={t('ops.upgradeHold')}
-              variant="primary"
-              icon={<CloudDownload className="w-3.5 h-3.5" />}
-              loading={busy === 'update'}
-              disabled={busy !== null || Boolean(releaseCheck && processStatus?.version === releaseCheck.latestVersion)}
-              onConfirm={handleStartKernelUpdate}
-            />
-
-            {processStatus?.hasBackupBinary && (
-              <HoldToConfirm
-                label={t('ops.rollbackBtn')}
-                holdingLabel={t('ops.rollbackHold')}
-                variant="warning"
-                loading={busy === 'rollback'}
-                disabled={busy !== null}
-                icon={<RotateCcw className="w-3.5 h-3.5" />}
-                onConfirm={() =>
-                  runOp('rollback', async () => (await opsApi.rollbackKernel()).message)
+            {confirmAction === 'upgrade' ? (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-500/12 border border-indigo-500/30 text-xs">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={handleStartKernelUpdate}
+                  className="px-3 py-1 rounded-lg bg-indigo-500 text-white font-semibold cursor-pointer"
+                >
+                  {releaseCheck
+                    ? t('ops.upgradeTo', { ver: releaseCheck.latestVersion })
+                    : t('ops.upgradeCheck')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="px-2 py-1 text-[var(--text-secondary)] cursor-pointer"
+                >
+                  {t('ops.collapse')}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  busy !== null ||
+                  Boolean(
+                    releaseCheck &&
+                      (!releaseCheck.updateAvailable ||
+                        processStatus?.version === releaseCheck.latestVersion),
+                  )
                 }
-              />
+                onClick={() => setConfirmAction('upgrade')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                <span>
+                  {releaseCheck
+                    ? releaseCheck.updateAvailable &&
+                      processStatus?.version !== releaseCheck.latestVersion
+                      ? t('ops.upgradeTo', { ver: releaseCheck.latestVersion })
+                      : t('ops.upgradeAlreadyLatest')
+                    : t('ops.upgradeCheck')}
+                </span>
+              </button>
             )}
+
+            {processStatus?.hasBackupBinary &&
+              (confirmAction === 'rollback' ? (
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/12 border border-amber-500/30 text-xs">
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      setConfirmAction(null);
+                      void runOp('rollback', async () => (await opsApi.rollbackKernel()).message);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-amber-500 text-white font-semibold cursor-pointer"
+                  >
+                    {t('ops.rollbackBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction(null)}
+                    className="px-2 py-1 text-[var(--text-secondary)] cursor-pointer"
+                  >
+                    {t('ops.collapse')}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => setConfirmAction('rollback')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/25 text-amber-700 dark:text-amber-300 text-xs font-semibold cursor-pointer disabled:opacity-45"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{t('ops.rollbackBtn')}</span>
+                </button>
+              ))}
 
             {releaseCheck?.releaseUrl && (
               <a
@@ -961,7 +1310,12 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
                       if (!configMeta) throw new Error(t('ops.refresh'));
                       const res = await opsApi.saveConfig(configText, configMeta.digest, reloadMode);
                       await loadConfigAndBackups();
-                      return saveOnly ? t('ops.savedOnly') : t('ops.savedReload', { bak: res.backupName || 'bak' });
+                      if (res.syncedFlags && res.syncedFlags.length > 0) {
+                        return t('ops.savedReloadSynced', { flags: res.syncedFlags.join(', ') });
+                      }
+                      return saveOnly
+                        ? t('ops.savedOnly')
+                        : t('ops.savedReload', { bak: res.backupName || 'bak' });
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer"

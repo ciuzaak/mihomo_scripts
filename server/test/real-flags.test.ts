@@ -95,3 +95,54 @@ test('real kernel: pin all flags, restart, update through Studio and CLI, reset 
     await restartMihomo();
     await verify(restored);
   });
+
+test('real kernel: actual rule types, disabled state and local rules survive CLI flush',
+  { skip: !binary || process.platform !== 'linux', timeout: 45000 }, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-real-rules-'));
+    const listener = net.createServer().listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const { port } = listener.address() as net.AddressInfo;
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+    const key = randomUUID();
+    const env = { ...process.env, MIHOMO_DIR: dir, MIHOMO_SECRET: '', MIHOMO_API_URL: '' };
+    const cli = (flag: string) => promisify(execFile)('bash', ['../run_mhm.sh', flag], { env, timeout: 15000 });
+    const { config } = await import('../src/config.js');
+    config.mihomoDir = dir;
+    const { matchRouteLocally } = await import('../src/ops/routeLab.js');
+    t.after(async () => {
+      await cli('--stop');
+      await fs.rm(dir, { recursive: true, force: true });
+    });
+    await fs.copyFile(binary!, path.join(dir, 'mihomo'));
+    await fs.chmod(path.join(dir, 'mihomo'), 0o700);
+    await fs.mkdir(path.join(dir, 'rules'));
+    const custom = path.join(dir, 'rules', 'custom.yaml');
+    await fs.writeFile(custom, 'payload:\n  - "+.example.org"\n');
+    await fs.writeFile(path.join(dir, 'config.yaml'), [
+      'external-controller: 127.0.0.1:' + port, 'secret: "' + key + '"', 'mode: rule',
+      'rule-providers:', '  Local: {type: file, behavior: domain, path: ./rules/custom.yaml}',
+      'rules:', '  - DOMAIN-SUFFIX,example.com,REJECT', '  - RULE-SET,Local,REJECT',
+      '  - IP-CIDR,10.0.0.0/8,REJECT', '  - MATCH,DIRECT', '',
+    ].join('\n'));
+    const request = (endpoint: string, body?: string) => fetch('http://127.0.0.1:' + port + endpoint, {
+      method: body ? 'PATCH' : 'GET', body, headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(2000),
+    });
+    const getRules = async () => (await (await request('/rules')).json() as { rules: Parameters<typeof matchRouteLocally>[1] }).rules;
+    await cli('--start');
+    await cli('--flush-dns');
+    const localCount = async () => {
+      const providers = await (await request('/providers/rules')).json() as { providers: { Local: { ruleCount: number } } };
+      return providers.providers.Local.ruleCount;
+    };
+    assert.equal(await localCount(), 1);
+    const rules = await getRules();
+    for (const input of ['a.example.org', 'a.example.com', '10.0.1.1']) {
+      assert.equal((await matchRouteLocally(input, rules)).matchedRule?.proxy, 'REJECT');
+    }
+    assert.equal((await request('/rules/disable', '{"0":true}')).status, 204);
+    assert.equal((await matchRouteLocally('a.example.com', await getRules())).matchedRule?.proxy, 'DIRECT');
+    await cli('--flush');
+    assert.equal(await fs.readFile(custom, 'utf8'), 'payload:\n  - "+.example.org"\n');
+    assert.equal(await localCount(), 1);
+  });

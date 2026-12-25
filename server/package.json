@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "esbuild src/index.ts src/applySubscription.ts --bundle --platform=node --format=esm --target=node22 --outdir=dist --packages=external",
+    "build": "esbuild src/index.ts src/applySubscription.ts src/flushRules.ts --bundle --platform=node --format=esm --target=node22 --outdir=dist --packages=external",
     "start": "node dist/index.js",
     "test:browser": "node --test test/browser.mjs",
     "test": "node --import tsx --test test/*.test.ts",

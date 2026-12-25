@@ -9,12 +9,13 @@ import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { WebSocketServer } from 'ws';
 
-test('built UI: retry auth, cookie streams, reconnect both views and apply only a preview', { timeout: 300000 }, async (t) => {
+test('built UI: retry auth, cookie streams, reconnect both views and apply a preview', { timeout: 300000 }, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'studio-browser-'));
   let mode = 'direct';
   let exit = 'test-node';
   let fallback = 'Proxy';
   let directOnly = true;
+  let suffixDisabled = false;
   let proxySnapshot;
   let currentProvider = 'provider-before';
   const upstream = http.createServer((req, res) => {
@@ -32,7 +33,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
       rules: [{ type: 'MATCH', payload: '', proxy: 'DIRECT' }],
     }));
     if (req.url === '/rules') return res.end(JSON.stringify({ rules: [
-      { type: 'DomainSuffix', payload: 'static.invalid', proxy: 'DIRECT' },
+      { type: 'DomainSuffix', payload: 'static.invalid', proxy: 'DIRECT', index: 0, extra: { disabled: suffixDisabled } },
       { type: 'RULE-SET', payload: 'external', proxy: 'DIRECT' },
       { type: 'MATCH', payload: '', proxy: fallback },
     ] }));
@@ -354,8 +355,35 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByText('provider-after', { exact: true }).waitFor();
   assert.equal(await page.getByText('157 ms', { exact: true }).count(), 0);
   assert.equal(await page.getByText('provider-before', { exact: true }).count(), 0);
+  await button('Close Old Conns').click();
+  const switches = [];
+  await page.route('**/mihomo/connections', (route) => {
+    switches.push('snapshot');
+    return route.fulfill({ json: { connections: [
+      { id: 'old', chains: ['switch-target', 'Proxy'] },
+      { id: 'failed', chains: ['switch-target', 'Proxy'] },
+      { id: 'other', chains: ['DIRECT'] },
+    ] } });
+  }, { times: 1 });
+  await page.route('**/mihomo/proxies/Proxy', (route) => {
+    switches.push('switch');
+    exit = route.request().postDataJSON().name;
+    return route.fulfill({ status: 204 });
+  }, { times: 1 });
+  await page.route('**/mihomo/connections/*', (route) => {
+    const id = route.request().url().split('/').pop();
+    switches.push(id);
+    return route.fulfill({ status: id === 'old' ? 204 : 500 });
+  });
+  await command('alternate-node');
+  await page.getByText('Old connections closed: 1').waitFor();
+  assert.deepEqual(switches.slice(0, 2), ['snapshot', 'switch']);
+  assert.deepEqual(switches.slice(2).sort(), ['failed', 'old']);
+  await page.unroute('**/mihomo/connections/*');
+  await button('Close Old Conns').click();
   await nav('Rules');
-  await page.getByText('MATCH', { exact: true }).first().waitFor();
+  const ruleRows = page.getByRole('listitem');
+  await ruleRows.getByText('MATCH', { exact: true }).first().waitFor();
   // A definite MATCH may still have no known terminal. Exercise a failed
   // proxy read, a balancing group, a cyclic chain and a valid nested chain.
   const selector = (name, now) => ({ type: 'Selector', name, now, all: [now] });
@@ -371,7 +399,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
     await page.route('**/mihomo/rules', (route) => route.fulfill({ status: 200,
       json: { rules: [{ type: 'MATCH', payload: '', proxy: policy }] } }), { times: 1 });
     await page.getByTitle('Refresh all state').click();
-    await page.getByText(policy, { exact: true }).first().waitFor();
+    await ruleRows.getByText(policy, { exact: true }).first().waitFor();
     await button('Simulate').click();
     if (policy === 'Known') {
       await page.getByText(/Resolved Exit Chain/).locator('..').getByText('Leaf', { exact: true }).waitFor();
@@ -384,7 +412,7 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   }
   directOnly = false;
   await page.getByTitle('Refresh all state').click();
-  await page.getByText('RULE-SET', { exact: true }).waitFor();
+  await ruleRows.getByText('RULE-SET', { exact: true }).waitFor();
   await button('Simulate').click();
   await page.getByText(/Earlier rules such as RULE-SET/).waitFor();
   await page.getByText(/Possible Exit Chain/).waitFor();
@@ -397,9 +425,20 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await page.getByText('STEP 1 · DNS Resolution (AAAA)', { exact: true }).waitFor();
   await page.getByText('www.static.invalid', { exact: true }).waitFor();
   assert.equal(await page.getByText(/Earlier rules/).count(), 0);
+  await page.route('**/mihomo/rules/disable', (route) => {
+    suffixDisabled = route.request().postDataJSON()['0'];
+    return route.fulfill({ status: 204 });
+  });
+  const suffixRow = ruleRows.filter({ hasText: 'static.invalid' });
+  await suffixRow.getByTitle('Click to disable rule temporarily').click();
+  await suffixRow.getByTitle('Click to enable rule temporarily').waitFor();
+  await button('Simulate').click();
+  await page.getByText(/Possible Exit Chain/).waitFor();
+  await suffixRow.getByTitle('Click to enable rule temporarily').click();
+  await suffixRow.getByTitle('Click to disable rule temporarily').waitFor();
   fallback = 'new-policy';
   await reloadCommand();
-  await page.getByText('new-policy', { exact: true }).first().waitFor();
+  await ruleRows.getByText('new-policy', { exact: true }).first().waitFor();
   assert.equal(await page.getByText(/Resolved Exit Chain/).count(), 0);
   await page.getByPlaceholder(/e.g. github.com/).fill('fresh.invalid');
   await button('Simulate').click();
@@ -412,13 +451,13 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
     reloadCommand(),
     page.getByText('Hot reload could not be confirmed').waitFor(),
   ]);
-  await page.getByText('applied-without-ack', { exact: true }).first().waitFor();
+  await ruleRows.getByText('applied-without-ack', { exact: true }).first().waitFor();
   assert.equal(await page.getByText(/Possible Exit Chain/).count(), 0);
   await button('Simulate').click();
   await page.getByText(/Possible Exit Chain/).waitFor();
   fallback = 'after-refresh';
   await page.getByTitle('Refresh all state').click();
-  await page.getByText('after-refresh', { exact: true }).first().waitFor();
+  await ruleRows.getByText('after-refresh', { exact: true }).first().waitFor();
   assert.equal(await page.getByText(/Possible Exit Chain/).count(), 0);
   await button('Simulate').click();
   await page.getByText(/Possible Exit Chain/).waitFor();
@@ -536,11 +575,11 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await flagState('IPv6', false);
   await flagState('LAN', true);
   await button('Subscriptions').click();
-  const apply = button('Fetch & Hot Reload');
-  assert.equal(await apply.isDisabled(), true);
+  const apply = button('Update & Hot Reload');
+  assert.equal(await apply.isDisabled(), false);
   await button('Preview Diff').click();
   await page.getByText(/Preview includes pinned settings/).waitFor();
-  await apply.click();
+  await button('Apply Preview').click();
   await page.waitForFunction(() => document.body.textContent.includes('config-'));
   const saved = await fs.readFile(path.join(dir, 'config.yaml'), 'utf8');
   assert.match(saved, /ipv6: false/);

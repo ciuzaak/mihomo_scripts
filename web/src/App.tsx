@@ -34,6 +34,7 @@ export const App: React.FC = () => {
     setResolvedTheme,
     authStatus,
     setAuthStatus,
+    setApiOnline,
     pushTraffic,
     setMemoryInuse,
     setConnSummary,
@@ -101,7 +102,9 @@ export const App: React.FC = () => {
     const id = ++latestRefresh.current;
     setRefreshing(true);
     try {
-      return await refreshDashboard();
+      const ok = await refreshDashboard();
+      setApiOnline(ok);
+      return ok;
     } finally {
       if (id === latestRefresh.current) setRefreshing(false);
     }
@@ -125,6 +128,7 @@ export const App: React.FC = () => {
         offline.delete(name);
       }
       setMetricsOffline(offline.size > 0);
+      setApiOnline(offline.size === 0);
       // A kernel restart normally closes all three channels at once.
       window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => void bootstrapData(), 200);

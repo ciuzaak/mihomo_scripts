@@ -167,6 +167,39 @@ export async function withOverrides(text: string) {
   return applyFlags(text, (await readPreferences())?.overrides ?? {});
 }
 
+// When a user edits config.yaml directly in the YAML editor, sync any modified
+// pinned flags instead of blocking the save with a conflict error.
+export async function syncEditorPreferences(text: string): Promise<{
+  prefs?: Preferences;
+  syncedFlags: Flag[];
+}> {
+  const saved = await readPreferences();
+  if (!saved || !Object.keys(saved.overrides).length) {
+    return { syncedFlags: [] };
+  }
+  const edited = configured(text);
+  const nextOverrides: Values = { ...saved.overrides };
+  const syncedFlags: Flag[] = [];
+  for (const key of keys) {
+    if (!Object.hasOwn(saved.overrides, key)) continue;
+    const pinnedVal = saved.overrides[key];
+    const editedVal = edited[key];
+    if (editedVal !== pinnedVal) {
+      if (editedVal === undefined) {
+        delete nextOverrides[key];
+      } else {
+        nextOverrides[key] = editedVal;
+      }
+      syncedFlags.push(key);
+    }
+  }
+  if (!syncedFlags.length) return { syncedFlags: [] };
+  return {
+    prefs: { defaults: saved.defaults, overrides: nextOverrides },
+    syncedFlags,
+  };
+}
+
 async function kernelFlags(patch?: Values): Promise<Values> {
   const res = await fetch(`${config.mihomoApiUrl}/configs`, {
     method: patch ? 'PATCH' : 'GET',

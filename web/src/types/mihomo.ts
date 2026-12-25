@@ -34,8 +34,15 @@ export interface MihomoConfig {
   tun?: {
     enable?: boolean;
     stack?: string;
+    device?: string;
+  };
+  sniffer?: {
+    enable?: boolean;
   };
   sniffing?: boolean;
+  'find-process-mode'?: string;
+  'interface-name'?: string;
+  'global-client-fingerprint'?: string;
 }
 
 export interface DelayHistoryItem {
@@ -51,6 +58,7 @@ export interface ProxyNode {
   tfo?: boolean;
   alive?: boolean;
   now?: string;
+  fixed?: string;
   all?: string[];
   hidden?: boolean;
   icon?: string;
@@ -95,6 +103,9 @@ export interface ConnectionMetadata {
   processPath?: string;
   sniffHost?: string;
   remoteDestination?: string;
+  inboundName?: string;
+  inboundIP?: string;
+  inboundPort?: string;
 }
 
 export interface ConnectionItem {
@@ -119,10 +130,21 @@ export interface ConnectionsPayload {
 }
 
 export interface RuleItem {
+  index?: number;
+  extra?: { disabled?: boolean };
   type: string;
   payload: string;
   proxy: string;
   size?: number;
+  disabled?: boolean;
+}
+
+export interface RouteMatchResult {
+  domain: string;
+  matchedRule: RuleItem | null;
+  matchedSubRule: string | null;
+  unresolvedBeforeMatch: RuleItem[];
+  confidence: 'exact' | 'possible-earlier-dynamic' | 'unresolved';
 }
 
 export interface RuleProvider {
@@ -154,6 +176,14 @@ export interface TrafficPoint {
   down: number;
 }
 
+export interface DataFileInfo {
+  name: string;
+  exists: boolean;
+  size: number;
+  mtime: string | null;
+  fileCount?: number;
+}
+
 export interface ProcessStatus {
   running: boolean;
   pid: number | null;
@@ -167,10 +197,13 @@ export interface ProcessStatus {
   hasBackupBinary: boolean;
   cacheFiles: {
     ruleProvider: boolean;
+    rulesDir?: boolean;
     asnMmdb: boolean;
+    countryMmdb?: boolean;
     geoipMetadb: boolean;
     cacheDb: boolean;
   };
+  dataFiles?: DataFileInfo[];
 }
 
 export interface OpsSubscription {

@@ -1,6 +1,7 @@
 import type {
   AuthStatus,
   ConfigBackup,
+  ConnectionsPayload,
   DnsQueryResponse,
   MihomoConfig,
   MihomoVersion,
@@ -9,6 +10,7 @@ import type {
   ProxiesResponse,
   ProxyProvidersResponse,
   ReleaseCheck,
+  RouteMatchResult,
   RuleItem,
   RuleProvider,
   UpdateProgressEvent,
@@ -188,6 +190,10 @@ export const mihomoApi = {
       method: 'PUT',
       body: JSON.stringify({ name }),
     }, 204),
+  unfixProxyGroup: (group: string) =>
+    request<void>(`/mihomo/proxies/${encodeURIComponent(group)}`, {
+      method: 'DELETE',
+    }, 204),
   testProxyDelay: (name: string, url = 'https://www.gstatic.com/generate_204', timeout = 5000) =>
     request<{ delay: number }>(
       `/mihomo/proxies/${encodeURIComponent(name)}/delay?url=${encodeURIComponent(url)}&timeout=${timeout}`,
@@ -201,10 +207,16 @@ export const mihomoApi = {
     request<void>(`/mihomo/providers/proxies/${encodeURIComponent(name)}`, { method: 'PUT' }),
   healthcheckProxyProvider: (name: string) =>
     request<void>(`/mihomo/providers/proxies/${encodeURIComponent(name)}/healthcheck`),
+  connections: () => request<ConnectionsPayload>('/mihomo/connections'),
   closeConnection: (id: string) =>
     request<void>(`/mihomo/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   closeAllConnections: () => request<void>('/mihomo/connections', { method: 'DELETE' }),
   rules: () => request<{ rules: RuleItem[] }>('/mihomo/rules'),
+  disableRules: (changes: Record<number, boolean>) =>
+    request<void>('/mihomo/rules/disable', {
+      method: 'PATCH',
+      body: JSON.stringify(changes),
+    }),
   ruleProviders: () => request<{ providers: Record<string, RuleProvider> }>('/mihomo/providers/rules'),
   updateRuleProvider: (name: string) =>
     request<void>(`/mihomo/providers/rules/${encodeURIComponent(name)}`, { method: 'PUT' }),
@@ -213,6 +225,7 @@ export const mihomoApi = {
       `/mihomo/dns/query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,
     ),
   flushFakeIp: () => request<void>('/mihomo/cache/fakeip/flush', { method: 'POST' }),
+  flushDns: () => request<void>('/mihomo/cache/dns/flush', { method: 'POST' }),
   updateGeo: () => request<void>('/mihomo/configs/geo', { method: 'POST' }),
 };
 
@@ -263,7 +276,7 @@ export const opsApi = {
       body: JSON.stringify({ content }),
     }),
   saveConfig: (content: string, baseDigest: string, reloadMode: 'none' | 'hot' | 'restart' = 'hot') =>
-    request<{ saved: boolean; backupName: string | null; reloadMessage?: string }>('/api/ops/config', {
+    request<{ saved: boolean; backupName: string | null; reloadMessage?: string; syncedFlags?: RuntimeFlag[] }>('/api/ops/config', {
       method: 'PUT',
       body: JSON.stringify({ content, baseDigest, reloadMode }),
     }),
@@ -286,6 +299,11 @@ export const opsApi = {
       method: 'POST',
       body: JSON.stringify({ name, url }),
     }),
+  updateSubscription: (id: string, name: string, url: string) =>
+    request<OpsSubscription>(`/api/ops/subscriptions/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name, url }),
+    }),
   deleteSubscription: (id: string) =>
     request<{ deleted: boolean }>(`/api/ops/subscriptions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
@@ -300,10 +318,15 @@ export const opsApi = {
       method: 'POST',
       body: JSON.stringify(target),
     }),
-  applySubscription: (target: { digest: string; id?: string; url?: string; reloadMode?: 'hot' | 'restart' | 'none' }) =>
+  applySubscription: (target: { digest?: string; id?: string; url?: string; reloadMode?: 'hot' | 'restart' | 'none' }) =>
     request<{ ok: boolean; backupName: string | null; reloadMessage?: string }>('/api/ops/subscriptions/apply', {
       method: 'POST',
       body: JSON.stringify(target),
+    }),
+  matchRoute: (payload: { domain: string; rules: RuleItem[]; ips?: string[] }) =>
+    request<RouteMatchResult>('/api/ops/route-lab/match', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   checkUpdate: () => request<ReleaseCheck>('/api/ops/update/check'),
   rollbackKernel: () =>

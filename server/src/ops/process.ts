@@ -6,8 +6,17 @@ import { promisify } from 'node:util';
 import yaml from 'js-yaml';
 import { mockVersion } from './sandbox.js';
 import { config } from '../config.js';
+import { flushRuleCache } from './ruleCache.js';
 
 const execFileAsync = promisify(execFile);
+
+export interface DataFileInfo {
+  name: string;
+  exists: boolean;
+  size: number;
+  mtime: string | null;
+  fileCount?: number;
+}
 
 export interface ProcessInfo {
   running: boolean;
@@ -22,10 +31,13 @@ export interface ProcessInfo {
   hasBackupBinary: boolean;
   cacheFiles: {
     ruleProvider: boolean;
+    rulesDir: boolean;
     asnMmdb: boolean;
+    countryMmdb: boolean;
     geoipMetadb: boolean;
     cacheDb: boolean;
   };
+  dataFiles: DataFileInfo[];
 }
 
 /**
@@ -121,20 +133,89 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+async function statDataFile(relName: string, altNames: string[] = []): Promise<DataFileInfo> {
+  for (const name of [relName, ...altNames]) {
+    const full = path.join(config.mihomoDir, name);
+    try {
+      const st = await fs.stat(full);
+      if (st.isDirectory()) {
+        const entries = await fs.readdir(full);
+        let totalSize = 0;
+        let latestMs = st.mtimeMs;
+        let fileCount = 0;
+        for (const entry of entries) {
+          try {
+            const fst = await fs.stat(path.join(full, entry));
+            if (fst.isFile()) {
+              fileCount++;
+              totalSize += fst.size;
+              if (fst.mtimeMs > latestMs) latestMs = fst.mtimeMs;
+            }
+          } catch {
+            // ignore vanishing files
+          }
+        }
+        return {
+          name,
+          exists: true,
+          size: totalSize,
+          mtime: new Date(latestMs).toISOString(),
+          fileCount,
+        };
+      }
+      return {
+        name,
+        exists: true,
+        size: st.size,
+        mtime: st.mtime.toISOString(),
+      };
+    } catch {
+      // try next alias
+    }
+  }
+  return { name: relName, exists: false, size: 0, mtime: null };
+}
+
 export async function getProcessStatus(): Promise<ProcessInfo> {
-  const [pids, version, hasBackupBinary, ruleProvider, asnMmdb, geoipMetadb, cacheDb] =
-    await Promise.all([
-      findTargetMihomoPids(),
-      getBinaryVersion(),
-      pathExists(path.join(config.mihomoDir, 'mihomo.bak')),
-      pathExists(path.join(config.mihomoDir, 'rule_provider')),
-      pathExists(path.join(config.mihomoDir, 'ASN.mmdb')),
-      pathExists(path.join(config.mihomoDir, 'geoip.metadb')),
-      pathExists(path.join(config.mihomoDir, 'cache.db')),
-    ]);
+  const [
+    pids,
+    version,
+    hasBackupBinary,
+    rulesDirInfo,
+    ruleProviderInfo,
+    countryMmdbInfo,
+    asnMmdbInfo,
+    geoipMetadbInfo,
+    geoipDatInfo,
+    geositeDatInfo,
+    cacheDbInfo,
+  ] = await Promise.all([
+    findTargetMihomoPids(),
+    getBinaryVersion(),
+    pathExists(path.join(config.mihomoDir, 'mihomo.bak')),
+    statDataFile('rules'),
+    statDataFile('rule_provider'),
+    statDataFile('Country.mmdb', ['country.mmdb']),
+    statDataFile('ASN.mmdb'),
+    statDataFile('geoip.metadb'),
+    statDataFile('GeoIP.dat', ['geoip.dat']),
+    statDataFile('GeoSite.dat', ['geosite.dat']),
+    statDataFile('cache.db'),
+  ]);
 
   const primaryPid = pids[0] ?? null;
   const metrics = primaryPid ? await getPidMetrics(primaryPid) : { uptimeSec: null, rssBytes: null };
+
+  const dataFiles: DataFileInfo[] = [
+    rulesDirInfo,
+    ...(ruleProviderInfo.exists ? [ruleProviderInfo] : []),
+    countryMmdbInfo,
+    asnMmdbInfo,
+    ...(geoipMetadbInfo.exists ? [geoipMetadbInfo] : []),
+    ...(geoipDatInfo.exists ? [geoipDatInfo] : []),
+    ...(geositeDatInfo.exists ? [geositeDatInfo] : []),
+    cacheDbInfo,
+  ];
 
   return {
     running: pids.length > 0,
@@ -148,11 +229,14 @@ export async function getProcessStatus(): Promise<ProcessInfo> {
     mihomoDir: config.mihomoDir,
     hasBackupBinary,
     cacheFiles: {
-      ruleProvider,
-      asnMmdb,
-      geoipMetadb,
-      cacheDb,
+      ruleProvider: ruleProviderInfo.exists,
+      rulesDir: rulesDirInfo.exists,
+      asnMmdb: asnMmdbInfo.exists,
+      countryMmdb: countryMmdbInfo.exists,
+      geoipMetadb: geoipMetadbInfo.exists,
+      cacheDb: cacheDbInfo.exists,
     },
+    dataFiles,
   };
 }
 
@@ -321,13 +405,22 @@ export async function startMihomo(options?: {
 }
 
 export async function flushCacheFiles(): Promise<{ removed: string[] }> {
-  const targets = ['rule_provider', 'ASN.mmdb', 'geoip.metadb'];
-  const removed: string[] = [];
+  const targets = [
+    'ASN.mmdb',
+    'Country.mmdb',
+    'country.mmdb',
+    'geoip.metadb',
+    'GeoIP.dat',
+    'geoip.dat',
+    'GeoSite.dat',
+    'geosite.dat',
+  ];
+  const removed = await flushRuleCache(config.mihomoDir);
 
   for (const name of targets) {
     const full = path.join(config.mihomoDir, name);
-    if (await pathExists(full)) {
-      await fs.rm(full, { recursive: true, force: true });
+    if ((await fs.lstat(full).catch(() => null))?.isFile()) {
+      await fs.unlink(full);
       removed.push(name);
     }
   }
