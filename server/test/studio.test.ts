@@ -15,9 +15,10 @@ delete process.env.PANEL_SECRET;
 const { config, getStudioDataDir } = await import('../src/config.js');
 const { registerAuthRoutes } = await import('../src/auth.js');
 const { registerOpsRoutes } = await import('../src/routes/opsRoutes.js');
-const { registerMihomoProxy } = await import('../src/proxy.js');
+const { registerMihomoProxy, computeProxyTimeoutMs } = await import('../src/proxy.js');
 const { ensureSandboxInitialized, mockVersion } = await import('../src/ops/sandbox.js');
-const { readRuntimeLogTail, stopMihomo } = await import('../src/ops/process.js');
+const { flushCacheFiles, getProcessStatus, readRuntimeLogTail, stopMihomo } = await import('../src/ops/process.js');
+const { matchRouteLocally } = await import('../src/ops/routeLab.js');
 const { saveConfigContent, previewConfigBackup, restoreConfigBackup } = await import('../src/ops/configFile.js');
 const subs = await import('../src/ops/subscription.js');
 const linux = process.platform === 'linux';
@@ -289,19 +290,29 @@ test('env subscription rotation and clearing migrate duplicate credentials witho
   }
 });
 
-test('require matching preview before applying a subscription', async (t) => {
+test('subscription supports direct one-click apply, edit, and verified preview digest', async (t) => {
   const dir = await setup(t);
   await ensureSandboxInitialized();
   const url = 'https://example.invalid/test';
   const file = path.join(dir, 'config.yaml');
-  const before = await fs.readFile(file, 'utf8');
   let content = 'mode: rule';
   t.mock.method(globalThis, 'fetch', async () => new Response(content));
-  await assert.rejects(subs.applySubscriptionUpdate({ url }), /预览/);
+
+  // Direct one-click apply without requiring a preview digest first
+  await subs.applySubscriptionUpdate({ url });
+  assert.equal(await fs.readFile(file, 'utf8'), content);
+
+  // Edit existing subscription name & URL
+  const added = await subs.addSubscription('Primary', url);
+  const edited = await subs.updateSubscription(added.id, 'Primary Renamed', 'https://example.invalid/v2');
+  assert.equal(edited.name, 'Primary Renamed');
+  assert.equal(edited.url, 'https://example.invalid/v2');
+
+  // If a preview digest IS provided, stale content/config still fails verification
   const { digest } = await subs.previewSubscriptionUpdate({ url });
   content = 'mode: global';
   await assert.rejects(subs.applySubscriptionUpdate({ url, digest }), /重新预览/);
-  assert.equal(await fs.readFile(file, 'utf8'), before);
+  assert.equal(await fs.readFile(file, 'utf8'), 'mode: rule');
   const old = await subs.previewSubscriptionUpdate({ url });
   await assert.rejects(subs.applySubscriptionUpdate({ url: url + '-different', digest: old.digest }), /重新预览/);
   await saveConfigContent('mode: direct');
@@ -310,6 +321,54 @@ test('require matching preview before applying a subscription', async (t) => {
   const fresh = await subs.previewSubscriptionUpdate({ url });
   await subs.applySubscriptionUpdate({ url, digest: fresh.digest });
   assert.equal(await fs.readFile(file, 'utf8'), content);
+});
+
+test('proxy timeout scales for geo/provider endpoints, dataFiles reports real files, and Route Lab matches local rule-sets', async (t) => {
+  const dir = await setup(t);
+  await ensureSandboxInitialized();
+
+  // Timeout scaling
+  assert.equal(computeProxyTimeoutMs('/mihomo/configs/geo'), 120_000);
+  assert.equal(computeProxyTimeoutMs('/mihomo/upgrade/geo'), 120_000);
+  assert.equal(computeProxyTimeoutMs('/mihomo/providers/rules/Google'), 120_000);
+  assert.equal(computeProxyTimeoutMs('/mihomo/proxies/Node/delay?timeout=15000'), 25_000);
+  assert.equal(computeProxyTimeoutMs('/mihomo/configs'), 12_000);
+
+  // Local rule-set and Country.mmdb inspection + flush
+  const crypto = await import('node:crypto');
+  const ruleUrl = 'https://example.invalid/rules/google.list';
+  const hash = crypto.createHash('md5').update(ruleUrl).digest('hex');
+  await fs.mkdir(path.join(dir, 'rules'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'rules', hash), 'DOMAIN-SUFFIX,google.com\nDOMAIN,gemini.google\n');
+  await fs.writeFile(path.join(dir, 'Country.mmdb'), 'dummy-mmdb');
+  await fs.writeFile(
+    path.join(dir, 'config.yaml'),
+    `mode: rule\nrule-providers:\n  Google:\n    type: http\n    behavior: classical\n    format: text\n    url: ${ruleUrl}\n`,
+  );
+
+  const status = await getProcessStatus();
+  const rulesEntry = status.dataFiles.find((d) => d.name === 'rules');
+  const mmdbEntry = status.dataFiles.find((d) => d.name === 'Country.mmdb');
+  assert.equal(rulesEntry?.exists, true);
+  assert.equal(rulesEntry?.fileCount, 1);
+  assert.equal(mmdbEntry?.exists, true);
+
+  const matchRes = await matchRouteLocally(
+    'mail.google.com',
+    [
+      { type: 'GEOIP', payload: 'LAN', proxy: 'DIRECT' },
+      { type: 'RULE-SET', payload: 'Google', proxy: 'Proxy' },
+      { type: 'MATCH', payload: '', proxy: 'DIRECT' },
+    ],
+  );
+  assert.equal(matchRes.matchedRule?.type, 'RULE-SET');
+  assert.equal(matchRes.matchedRule?.payload, 'Google');
+  assert.match(matchRes.matchedSubRule || '', /DOMAIN-SUFFIX,google\.com/);
+  assert.equal(matchRes.unresolvedBeforeMatch.length, 1);
+
+  const flushed = await flushCacheFiles();
+  assert.ok(flushed.removed.includes('rules'));
+  assert.ok(flushed.removed.includes('Country.mmdb'));
 });
 
 test('log tail caps huge lines and preserves the final UTF-8 and CRLF lines', async (t) => {

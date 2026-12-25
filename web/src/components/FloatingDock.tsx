@@ -6,6 +6,7 @@ import {
   Compass,
   Languages,
   Layers,
+  LogOut,
   Monitor,
   Moon,
   Network,
@@ -14,6 +15,7 @@ import {
   ShieldAlert,
   Sun,
 } from 'lucide-react';
+import { authApi } from '../lib/api';
 import { useI18n, type MessageKey } from '../lib/i18n';
 import { setThemeWithRipple, type ThemePreference } from '../lib/theme';
 import { useAppStore } from '../store/useAppStore';
@@ -46,10 +48,23 @@ export const FloatingDock: React.FC = () => {
     setThemePreference,
     setCommandPaletteOpen,
     authStatus,
+    setAuthStatus,
     activeConnCount,
     mihomoVersion,
+    apiOnline,
+    pushToast,
   } = useAppStore();
   const { lang, setLang, t } = useI18n();
+
+  const handleLogout = async () => {
+    try {
+      await authApi.logout();
+      if (authStatus) setAuthStatus({ ...authStatus, authenticated: false });
+      pushToast({ kind: 'info', title: t('dock.loggedOut') });
+    } catch {
+      // ignore
+    }
+  };
 
   const handleSelectTheme = (pref: ThemePreference, e: React.MouseEvent) => {
     const resolved = setThemeWithRipple(pref, { clientX: e.clientX, clientY: e.clientY });
@@ -71,7 +86,16 @@ export const FloatingDock: React.FC = () => {
           <div className="flex items-center gap-2.5 px-1.5 pt-1">
             <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-500 flex items-center justify-center text-white font-display font-bold shadow-lg shadow-indigo-500/25 shrink-0">
               M
-              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[var(--bg-surface-strong)]" />
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg-surface-strong)] ${
+                  apiOnline === true
+                    ? 'bg-emerald-400'
+                    : apiOnline === false
+                      ? 'bg-rose-500'
+                      : 'bg-amber-400 animate-pulse'
+                }`}
+                title={apiOnline === false ? t('dock.apiOffline') : t('dock.apiOnline')}
+              />
             </div>
             <div className="min-w-0">
               <div className="font-display font-bold text-sm tracking-tight text-[var(--text-primary)] truncate">
@@ -147,7 +171,7 @@ export const FloatingDock: React.FC = () => {
               title={authStatus.mihomoDir}
             >
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-              <div className="min-w-0 leading-tight">
+              <div className="min-w-0 leading-tight flex-1">
                 <div className="truncate font-semibold">
                   {authStatus.opsMode === 'sandbox' ? t('dock.sandbox') : t('dock.production')}
                 </div>
@@ -155,6 +179,17 @@ export const FloatingDock: React.FC = () => {
                   <div className="text-[10px] opacity-80 truncate">{t('dock.readonly')}</div>
                 )}
               </div>
+              {authStatus.enabled && authStatus.authenticated && (
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="p-1 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                  title={t('dock.logout')}
+                  aria-label={t('dock.logout')}
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           )}
 

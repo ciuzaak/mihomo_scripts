@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Cpu,
   Database,
+  Eraser,
   Globe2,
   Layers,
   Network,
@@ -20,6 +21,7 @@ import { mihomoApi } from '../lib/api';
 import { formatBytes, formatDuration, formatSpeed, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { reloadAndRefresh, useAppStore } from '../store/useAppStore';
+import type { RuleProvider } from '../types/mihomo';
 
 const SmoothTrafficChart: React.FC = () => {
   const { trafficHistory } = useAppStore();
@@ -417,21 +419,46 @@ export const OverviewView: React.FC = () => {
               type="button"
               disabled={busyAction !== null}
               onClick={() =>
-                runQuickAction('geo', async () => {
+                runQuickAction('dns', async () => {
+                  await mihomoApi.flushDns();
+                  return t('overview.dnsDone');
+                })
+              }
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-amber-500/12 text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Eraser className="w-3.5 h-3.5" />
+              <span>{t('overview.actionDns')}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() =>
+                runQuickAction('refresh-all', async () => {
+                  const provRes = await mihomoApi
+                    .ruleProviders()
+                    .catch(() => ({ providers: {} as Record<string, RuleProvider> }));
+                  const httpProviders = Object.values(provRes.providers || {}).filter(
+                    (p) => p.vehicleType !== 'Inline' && p.vehicleType !== 'Compatible',
+                  );
                   await mihomoApi.updateGeo();
-                  return t('overview.geoDone');
+                  const results = await Promise.allSettled(
+                    httpProviders.map((p) => mihomoApi.updateRuleProvider(p.name)),
+                  );
+                  const ok = results.filter((r) => r.status === 'fulfilled').length;
+                  return t('overview.refreshAllDone', { ok, total: httpProviders.length });
                 })
               }
               className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-cyan-500/12 text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-50"
             >
-              <Globe2 className="w-3.5 h-3.5" />
-              <span>{t('overview.actionGeo')}</span>
+              <Globe2 className={`w-3.5 h-3.5 ${busyAction === 'refresh-all' ? 'animate-spin' : ''}`} />
+              <span>{t('overview.actionRefreshAll')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setView('ops')}
-              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-indigo-500/12 hover:bg-indigo-500/20 text-xs font-semibold text-indigo-600 dark:text-indigo-300 transition-colors cursor-pointer"
+              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-indigo-500/12 hover:bg-indigo-500/20 text-xs font-semibold text-indigo-600 dark:text-indigo-300 transition-colors cursor-pointer col-span-2"
             >
               <Database className="w-3.5 h-3.5" />
               <span>{t('overview.actionOps')}</span>

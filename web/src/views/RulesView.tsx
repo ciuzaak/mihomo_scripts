@@ -2,20 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { motion } from 'motion/react';
 import {
+  AlertTriangle,
   ArrowRight,
   Compass,
   FlaskConical,
+  Power,
   RefreshCw,
   Search,
   Sparkles,
 } from 'lucide-react';
 import { ProxyAvatar } from '../components/ProxyAvatar';
-import { mihomoApi } from '../lib/api';
+import { mihomoApi, opsApi } from '../lib/api';
 import { formatRelativeTime, stripLeadingEmoji } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../store/useAppStore';
 import { tracePolicy } from '../lib/policy';
-import type { DnsQueryResponse, RuleItem, RuleProvider } from '../types/mihomo';
+import type { DnsQueryResponse, RouteMatchResult, RuleItem, RuleProvider } from '../types/mihomo';
 
 function simulateRuleMatch(domain: string, rules: RuleItem[]) {
   const clean = domain.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
@@ -56,7 +58,11 @@ export const RulesView: React.FC = () => {
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [providers, setProviders] = useState<RuleProvider[]>([]);
   const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [proxyFilter, setProxyFilter] = useState('all');
   const [updatingProv, setUpdatingProv] = useState<string | null>(null);
+  const [updatingAllProv, setUpdatingAllProv] = useState(false);
+  const [togglingIdx, setTogglingIdx] = useState<number | null>(null);
 
   const [labDomain, setLabDomain] = useState('github.com');
   const [labQType, setLabQType] = useState<'A' | 'AAAA' | 'HTTPS'>('A');
@@ -67,7 +73,9 @@ export const RulesView: React.FC = () => {
     dns: DnsQueryResponse | null;
     dnsError?: string;
     matchedRule: RuleItem | null;
+    matchedSubRule: string | null;
     unresolved: string | null;
+    unresolvedCount: number;
     resolvedChain: string[];
     exitKnown: boolean;
   } | null>(null);
@@ -113,19 +121,40 @@ export const RulesView: React.FC = () => {
     return () => { dataVersion.current++; };
   }, [proxies, proxyMode, modeStale]);
 
-  const filtered = useMemo(() => {
+  const ruleTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rules) set.add(r.type.toUpperCase());
+    return [...set].sort();
+  }, [rules]);
+
+  const ruleProxies = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rules) set.add(r.proxy);
+    return [...set].sort();
+  }, [rules]);
+
+  const indexedFiltered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return rules;
-    return rules.filter(
-      (r) =>
-        (r.payload || '').toLowerCase().includes(q) ||
-        r.proxy.toLowerCase().includes(q) ||
-        r.type.toLowerCase().includes(q),
-    );
-  }, [rules, search]);
+    const out: Array<{ rule: RuleItem; origIndex: number }> = [];
+    for (let i = 0; i < rules.length; i++) {
+      const r = rules[i];
+      if (typeFilter !== 'all' && r.type.toUpperCase() !== typeFilter) continue;
+      if (proxyFilter !== 'all' && r.proxy !== proxyFilter) continue;
+      if (
+        q &&
+        !(r.payload || '').toLowerCase().includes(q) &&
+        !r.proxy.toLowerCase().includes(q) &&
+        !r.type.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      out.push({ rule: r, origIndex: i });
+    }
+    return out;
+  }, [rules, search, typeFilter, proxyFilter]);
 
   const rowVirtualizer = useVirtualizer({
-    count: filtered.length,
+    count: indexedFiltered.length,
     getScrollElement: () => listRef.current,
     estimateSize: () => 48,
     overscan: 14,
@@ -146,9 +175,41 @@ export const RulesView: React.FC = () => {
     }
 
     if (version !== dataVersion.current) return;
-    const { matchedRule, unresolved } = simulateRuleMatch(clean, rules);
+    const ips = (dns?.Answer || [])
+      .map((a) => a.data)
+      .filter((d) => /^\d+\.\d+\.\d+\.\d+$/.test(d));
+
+    let matchedRule: RuleItem | null = null;
+    let matchedSubRule: string | null = null;
+    let unresolved: string | null = null;
+    let unresolvedCount = 0;
+
+    try {
+      const matchRes: RouteMatchResult = await opsApi.matchRoute({ domain: clean, rules, ips });
+      if (version !== dataVersion.current) return;
+      matchedRule = matchRes.matchedRule;
+      matchedSubRule = matchRes.matchedSubRule;
+      unresolvedCount = matchRes.unresolvedBeforeMatch.length;
+      unresolved = matchRes.unresolvedBeforeMatch[0]?.type ?? null;
+    } catch {
+      const fallback = simulateRuleMatch(clean, rules);
+      matchedRule = fallback.matchedRule;
+      unresolved = fallback.unresolved;
+      unresolvedCount = fallback.unresolved ? 1 : 0;
+    }
+
     const chain = tracePolicy(matchedRule?.proxy, proxies);
-    setLabResult({ domain: clean, qtype: labQType, dns, dnsError, matchedRule, unresolved, ...chain });
+    setLabResult({
+      domain: clean,
+      qtype: labQType,
+      dns,
+      dnsError,
+      matchedRule,
+      matchedSubRule,
+      unresolved,
+      unresolvedCount,
+      ...chain,
+    });
     setLabLoading(false);
   };
 
@@ -166,6 +227,54 @@ export const RulesView: React.FC = () => {
       });
     } finally {
       setUpdatingProv(null);
+    }
+  };
+
+  const handleUpdateAllProviders = async () => {
+    const updatable = providers.filter(
+      (p) => p.vehicleType !== 'Inline' && p.vehicleType !== 'Compatible',
+    );
+    if (updatingAllProv || updatable.length === 0) return;
+    setUpdatingAllProv(true);
+    try {
+      const results = await Promise.allSettled(
+        updatable.map((p) => mihomoApi.updateRuleProvider(p.name)),
+      );
+      const ok = results.filter((r) => r.status === 'fulfilled').length;
+      pushToast({
+        kind: ok === updatable.length ? 'success' : 'warning',
+        title: t('rules.providersAllUpdated', { ok, total: updatable.length }),
+      });
+      await loadData();
+    } finally {
+      setUpdatingAllProv(false);
+    }
+  };
+
+  const handleToggleRule = async (origIndex: number, currentlyDisabled: boolean) => {
+    if (togglingIdx !== null) return;
+    setTogglingIdx(origIndex);
+    try {
+      const nextDisabled = !currentlyDisabled;
+      await mihomoApi.disableRules({ [origIndex]: nextDisabled });
+      setRules((prev) =>
+        prev.map((r, i) => (i === origIndex ? { ...r, disabled: nextDisabled } : r)),
+      );
+      pushToast({
+        kind: 'success',
+        title: t('rules.toggled', {
+          idx: origIndex + 1,
+          state: nextDisabled ? (lang === 'zh' ? '禁用' : 'disabled') : lang === 'zh' ? '启用' : 'enabled',
+        }),
+      });
+    } catch (err) {
+      pushToast({
+        kind: 'warning',
+        title: t('ops.opFailed'),
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTogglingIdx(null);
     }
   };
 
@@ -263,13 +372,24 @@ export const RulesView: React.FC = () => {
                 </p>
               )}
               {labResult.matchedRule ? (
-                <div>
+                <div className="space-y-1">
                   <span className="inline-block px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 text-[11px] font-mono-num font-bold">
                     {labResult.matchedRule.type}
                   </span>
-                  <div className="text-xs font-mono-num font-semibold mt-1 break-all">
+                  <div className="text-xs font-mono-num font-semibold break-all">
                     {labResult.matchedRule.payload || t('rules.fallbackRule')}
                   </div>
+                  {labResult.matchedSubRule && (
+                    <div className="text-[11px] font-mono-num text-emerald-600 dark:text-emerald-400 break-all">
+                      {t('rules.subRuleHit', { sub: labResult.matchedSubRule })}
+                    </div>
+                  )}
+                  {labResult.unresolvedCount > 0 && (
+                    <div className="flex items-start gap-1 text-[11px] text-amber-600 dark:text-amber-300 pt-0.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{t('rules.dynamicWarning', { n: labResult.unresolvedCount })}</span>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="text-xs text-[var(--text-muted)]">{t('rules.noStaticRule')}</div>
@@ -306,11 +426,22 @@ export const RulesView: React.FC = () => {
       {/* Rule Providers */}
       {providers.length > 0 && (
         <div className="bento-card p-4 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="font-display font-semibold text-sm flex items-center gap-2">
               <Compass className="w-4 h-4 text-indigo-500" />
               <span>{t('rules.providersTitle', { n: providers.length })}</span>
             </h3>
+            <button
+              type="button"
+              disabled={updatingAllProv}
+              onClick={() => void handleUpdateAllProviders()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${updatingAllProv ? 'animate-spin' : ''}`} />
+              <span>
+                {updatingAllProv ? t('rules.updatingAllProviders') : t('rules.updateAllProviders')}
+              </span>
+            </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
             {providers.map((p) => (
@@ -342,34 +473,61 @@ export const RulesView: React.FC = () => {
 
       {/* Searchable Virtualized Rules List */}
       <div className="bento-card overflow-hidden">
-        <div className="p-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+        <div className="p-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5">
           <div className="text-xs font-semibold text-[var(--text-primary)]">
             {t('rules.listTitle', {
-              shown: filtered.length.toLocaleString(),
+              shown: indexedFiltered.length.toLocaleString(),
               total: rules.length.toLocaleString(),
             })}
           </div>
-          <div className="flex items-center gap-2 flex-1 max-w-sm px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
-            <Search className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('rules.searchPlaceholder')}
-              className="flex-1 bg-transparent text-xs outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-            />
+          <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs outline-none cursor-pointer"
+            >
+              <option value="all">{t('rules.allTypes')}</option>
+              {ruleTypes.map((rt) => (
+                <option key={rt} value={rt}>
+                  {rt}
+                </option>
+              ))}
+            </select>
+            <select
+              value={proxyFilter}
+              onChange={(e) => setProxyFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs outline-none cursor-pointer max-w-[160px]"
+            >
+              <option value="all">{t('rules.allProxies')}</option>
+              {ruleProxies.map((rp) => (
+                <option key={rp} value={rp}>
+                  {stripLeadingEmoji(rp)}
+                </option>
+              ))}
+            </select>
+            <div className="flex items-center gap-2 flex-1 min-w-[180px] max-w-xs px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('rules.searchPlaceholder')}
+                className="flex-1 bg-transparent text-xs outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              />
+            </div>
           </div>
         </div>
 
         <div ref={listRef} className="h-[460px] overflow-y-auto">
           <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }}>
             {rowVirtualizer.getVirtualItems().map((vRow) => {
-              const rule = filtered[vRow.index];
+              const { rule, origIndex } = indexedFiltered[vRow.index];
               const badgeClass =
                 RULE_TYPE_COLORS[rule.type.toUpperCase()] ||
                 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]';
+              const isDisabled = Boolean(rule.disabled);
               return (
                 <div
-                  key={`${vRow.index}-${rule.type}-${rule.payload}`}
+                  key={`${origIndex}-${rule.type}-${rule.payload}`}
                   style={{
                     position: 'absolute',
                     top: 0,
@@ -378,25 +536,56 @@ export const RulesView: React.FC = () => {
                     height: `${vRow.size}px`,
                     transform: `translateY(${vRow.start}px)`,
                   }}
-                  className="px-4 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] text-xs hover:bg-[var(--bg-subtle)]"
+                  className={`px-4 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] text-xs hover:bg-[var(--bg-subtle)] ${
+                    isDisabled ? 'opacity-50' : ''
+                  }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <span className="font-mono-num text-[10px] text-[var(--text-muted)] w-9 shrink-0">
-                      #{vRow.index + 1}
+                      #{origIndex + 1}
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-md font-mono-num text-[10px] font-semibold shrink-0 ${badgeClass}`}
                     >
                       {rule.type}
                     </span>
-                    <span className="font-mono-num truncate text-[var(--text-primary)]">
+                    <span
+                      className={`font-mono-num truncate text-[var(--text-primary)] ${
+                        isDisabled ? 'line-through' : ''
+                      }`}
+                    >
                       {rule.payload || '*'}
                     </span>
+                    {typeof rule.size === 'number' && rule.size > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[10px] font-mono-num text-[var(--text-muted)] shrink-0">
+                        {t('rules.sizeCount', { n: rule.size.toLocaleString() })}
+                      </span>
+                    )}
+                    {isDisabled && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-500 text-[10px] font-semibold shrink-0">
+                        {t('rules.disabledBadge')}
+                      </span>
+                    )}
                   </div>
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-subtle)] font-semibold text-[11px] text-indigo-600 dark:text-indigo-300 shrink-0">
-                    <ProxyAvatar name={rule.proxy} icon={proxies[rule.proxy]?.icon} size="xs" />
-                    <span>{stripLeadingEmoji(rule.proxy)}</span>
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-subtle)] font-semibold text-[11px] text-indigo-600 dark:text-indigo-300">
+                      <ProxyAvatar name={rule.proxy} icon={proxies[rule.proxy]?.icon} size="xs" />
+                      <span>{stripLeadingEmoji(rule.proxy)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={togglingIdx === origIndex}
+                      onClick={() => void handleToggleRule(origIndex, isDisabled)}
+                      title={t(isDisabled ? 'rules.toggleEnable' : 'rules.toggleDisable')}
+                      className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                        isDisabled
+                          ? 'bg-rose-500/12 text-rose-500 hover:bg-emerald-500/15 hover:text-emerald-500'
+                          : 'text-[var(--text-muted)] hover:text-amber-500 hover:bg-amber-500/10'
+                      }`}
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })}

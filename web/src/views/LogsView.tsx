@@ -1,11 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Pause, Play, Search, Terminal, Trash2 } from 'lucide-react';
-import { buildSseUrl, connectWs } from '../lib/api';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  AlertTriangle,
+  ArrowDownUp,
+  Download,
+  Pause,
+  Play,
+  Search,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import { buildSseUrl, connectWs, mihomoApi } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { useAppStore } from '../store/useAppStore';
 import type { LogEntry } from '../types/mihomo';
 
 type LogSource = 'api' | 'runtime';
 type LogLevelFilter = 'all' | 'debug' | 'info' | 'warning' | 'error';
+type StreamLevel = 'debug' | 'info' | 'warning' | 'error';
+
+const LEVEL_RANK: Record<string, number> = {
+  debug: 0,
+  info: 1,
+  warning: 2,
+  error: 3,
+  silent: 4,
+};
 
 const LEVEL_STYLES: Record<string, string> = {
   debug: 'bg-slate-500/15 text-slate-500 dark:text-slate-300',
@@ -15,18 +35,22 @@ const LEVEL_STYLES: Record<string, string> = {
 };
 
 export const LogsView: React.FC = () => {
+  const { mihomoConfig, setMihomoConfig, pushToast } = useAppStore();
   const { lang, t } = useI18n();
   const [source, setSource] = useState<LogSource>('api');
   const [apiLogs, setApiLogs] = useState<LogEntry[]>([]);
   const [runtimeLogs, setRuntimeLogs] = useState<string[]>([]);
   const [level, setLevel] = useState<LogLevelFilter>('all');
-  const [streamLevel, setStreamLevel] = useState<'debug' | 'info' | 'warning' | 'error'>('info');
+  const [streamLevel, setStreamLevel] = useState<StreamLevel>('info');
+  const [order, setOrder] = useState<'asc' | 'desc'>('asc');
   const [search, setSearch] = useState('');
   const [paused, setPaused] = useState(false);
+  const [syncingLevel, setSyncingLevel] = useState(false);
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const idCounter = useRef(1);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const [offline, setOffline] = useState(false);
   useEffect(() => {
@@ -39,7 +63,7 @@ export const LogsView: React.FC = () => {
         payload: parsed.payload,
         time: new Date().toLocaleTimeString(lang === 'zh' ? 'zh-CN' : 'en-US', { hour12: false }),
       };
-      setApiLogs((prev) => [entry, ...prev].slice(0, 600));
+      setApiLogs((prev) => [...prev, entry].slice(-600));
     }, setOffline);
   }, [source, streamLevel, lang]);
 
@@ -51,7 +75,7 @@ export const LogsView: React.FC = () => {
     es.addEventListener('init', (ev) => {
       try {
         const data = JSON.parse((ev as MessageEvent).data) as { lines: string[] };
-        setRuntimeLogs([...data.lines].reverse().slice(0, 500));
+        setRuntimeLogs(data.lines.slice(-500));
       } catch {
         // ignore
       }
@@ -60,7 +84,7 @@ export const LogsView: React.FC = () => {
       if (pausedRef.current) return;
       try {
         const data = JSON.parse((ev as MessageEvent).data) as { lines: string[] };
-        setRuntimeLogs((prev) => [...[...data.lines].reverse(), ...prev].slice(0, 500));
+        setRuntimeLogs((prev) => [...prev, ...data.lines].slice(-500));
       } catch {
         // ignore
       }
@@ -70,18 +94,61 @@ export const LogsView: React.FC = () => {
 
   const filteredApiLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return apiLogs.filter((l) => {
+    const list = apiLogs.filter((l) => {
       if (level !== 'all' && l.type !== level) return false;
       if (q && !l.payload.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [apiLogs, level, search]);
+    return order === 'desc' ? [...list].reverse() : list;
+  }, [apiLogs, level, search, order]);
 
   const filteredRuntimeLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return runtimeLogs;
-    return runtimeLogs.filter((l) => l.toLowerCase().includes(q));
-  }, [runtimeLogs, search]);
+    const list = q ? runtimeLogs.filter((l) => l.toLowerCase().includes(q)) : runtimeLogs;
+    return order === 'desc' ? [...list].reverse() : list;
+  }, [runtimeLogs, search, order]);
+
+  const activeCount = source === 'api' ? filteredApiLogs.length : filteredRuntimeLogs.length;
+
+  const rowVirtualizer = useVirtualizer({
+    count: activeCount,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 30,
+    overscan: 16,
+  });
+
+  useEffect(() => {
+    if (order === 'asc' && !paused && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [activeCount, order, paused, source]);
+
+  const kernelLogLevel = (mihomoConfig?.['log-level'] || '').toLowerCase();
+  const levelMismatch =
+    source === 'api' &&
+    Boolean(kernelLogLevel) &&
+    LEVEL_RANK[streamLevel] !== undefined &&
+    LEVEL_RANK[kernelLogLevel] !== undefined &&
+    LEVEL_RANK[streamLevel] < LEVEL_RANK[kernelLogLevel];
+
+  const handleSyncKernelLevel = async () => {
+    if (syncingLevel) return;
+    setSyncingLevel(true);
+    try {
+      await mihomoApi.patchConfigs({ 'log-level': streamLevel });
+      const nextCfg = await mihomoApi.configs().catch(() => null);
+      if (nextCfg) setMihomoConfig(nextCfg);
+      pushToast({ kind: 'success', title: t('logs.kernelLevelUpdated', { lvl: streamLevel }) });
+    } catch (err) {
+      pushToast({
+        kind: 'warning',
+        title: t('ops.opFailed'),
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSyncingLevel(false);
+    }
+  };
 
   const handleExport = () => {
     const text =
@@ -127,11 +194,11 @@ export const LogsView: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {source === 'api' && (
               <select
                 value={streamLevel}
-                onChange={(e) => setStreamLevel(e.target.value as typeof streamLevel)}
+                onChange={(e) => setStreamLevel(e.target.value as StreamLevel)}
                 className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-xs font-mono-num outline-none cursor-pointer"
               >
                 <option value="debug">{t('logs.subLevel', { lvl: 'debug' })}</option>
@@ -140,6 +207,15 @@ export const LogsView: React.FC = () => {
                 <option value="error">{t('logs.subLevel', { lvl: 'error' })}</option>
               </select>
             )}
+
+            <button
+              type="button"
+              onClick={() => setOrder((o) => (o === 'asc' ? 'desc' : 'asc'))}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <ArrowDownUp className="w-3.5 h-3.5" />
+              <span>{t(order === 'asc' ? 'logs.orderAsc' : 'logs.orderDesc')}</span>
+            </button>
 
             <button
               type="button"
@@ -173,6 +249,23 @@ export const LogsView: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {levelMismatch && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300">
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('logs.levelMismatch', { kernel: kernelLogLevel, sub: streamLevel })}</span>
+            </span>
+            <button
+              type="button"
+              disabled={syncingLevel}
+              onClick={() => void handleSyncKernelLevel()}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {t('logs.syncKernelLevel', { lvl: streamLevel })}
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2 flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)]">
@@ -211,6 +304,11 @@ export const LogsView: React.FC = () => {
           <span className="flex items-center gap-1.5">
             <Terminal className="w-3.5 h-3.5 text-indigo-500" />
             {source === 'api' ? 'ws://mihomo/logs' : 'sse://ops/runtime-log/stream'}
+            {source === 'api' && kernelLogLevel && (
+              <span className="ml-2 px-1.5 py-0.5 rounded bg-[var(--bg-subtle)]">
+                {t('logs.kernelLevel', { lvl: kernelLogLevel })}
+              </span>
+            )}
           </span>
           <span>
             {source === 'api'
@@ -219,47 +317,66 @@ export const LogsView: React.FC = () => {
           </span>
         </div>
 
-        <div className="h-[560px] overflow-y-auto p-3 font-mono-num text-xs space-y-1.5">
-          {source === 'api' ? (
-            filteredApiLogs.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-[var(--text-muted)]">
-                {t('logs.waitingApi')}
-              </div>
-            ) : (
-              filteredApiLogs.map((l) => (
-                <div
-                  key={l.id}
-                  className="flex items-start gap-2.5 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-subtle)]"
-                >
-                  <span className="text-[10px] text-[var(--text-muted)] shrink-0 mt-0.5">
-                    {l.time}
-                  </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-bold shrink-0 ${
-                      LEVEL_STYLES[l.type] || LEVEL_STYLES.info
-                    }`}
-                  >
-                    {l.type}
-                  </span>
-                  <span className="text-[var(--text-primary)] break-all leading-relaxed">
-                    {l.payload}
-                  </span>
-                </div>
-              ))
-            )
-          ) : filteredRuntimeLogs.length === 0 ? (
+        <div ref={scrollRef} className="h-[560px] overflow-y-auto p-3 font-mono-num text-xs">
+          {activeCount === 0 ? (
             <div className="h-full flex items-center justify-center text-[var(--text-muted)]">
-              {t('logs.emptyRuntime')}
+              {source === 'api' ? t('logs.waitingApi') : t('logs.emptyRuntime')}
             </div>
           ) : (
-            filteredRuntimeLogs.map((line, idx) => (
-              <div
-                key={idx}
-                className="px-2.5 py-1 rounded-lg hover:bg-[var(--bg-subtle)] text-[var(--text-primary)] break-all leading-relaxed"
-              >
-                {line}
-              </div>
-            ))
+            <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }}>
+              {rowVirtualizer.getVirtualItems().map((vRow) => {
+                if (source === 'api') {
+                  const l = filteredApiLogs[vRow.index];
+                  return (
+                    <div
+                      key={l.id}
+                      data-index={vRow.index}
+                      ref={rowVirtualizer.measureElement}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${vRow.start}px)`,
+                      }}
+                      className="flex items-start gap-2.5 px-2.5 py-1 rounded-lg hover:bg-[var(--bg-subtle)]"
+                    >
+                      <span className="text-[10px] text-[var(--text-muted)] shrink-0 mt-0.5">
+                        {l.time}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-bold shrink-0 ${
+                          LEVEL_STYLES[l.type] || LEVEL_STYLES.info
+                        }`}
+                      >
+                        {l.type}
+                      </span>
+                      <span className="text-[var(--text-primary)] break-all leading-relaxed">
+                        {l.payload}
+                      </span>
+                    </div>
+                  );
+                }
+                const line = filteredRuntimeLogs[vRow.index];
+                return (
+                  <div
+                    key={vRow.index}
+                    data-index={vRow.index}
+                    ref={rowVirtualizer.measureElement}
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      transform: `translateY(${vRow.start}px)`,
+                    }}
+                    className="px-2.5 py-1 rounded-lg hover:bg-[var(--bg-subtle)] text-[var(--text-primary)] break-all leading-relaxed"
+                  >
+                    {line}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       </div>

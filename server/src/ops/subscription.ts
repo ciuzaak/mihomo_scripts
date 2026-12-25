@@ -155,6 +155,23 @@ export async function addSubscription(name: string, url: string) {
   return { ...entry, maskedUrl: maskUrl(entry.url) };
 }
 
+export async function updateSubscription(id: string, name: string, url: string) {
+  if (id === 'env-default') throw new Error('环境订阅请通过 MIHOMO_LINK 管理');
+  const trimmedName = name.trim();
+  const trimmedUrl = url.trim();
+  if (!trimmedName) throw new Error('订阅名称不能为空');
+  if (!/^https?:\/\//i.test(trimmedUrl)) {
+    throw new Error('订阅链接必须以 http:// 或 https:// 开头');
+  }
+  const items = await loadRawSubscriptions();
+  const found = items.find((i) => i.id === id);
+  if (!found) throw new Error('订阅不存在');
+  found.name = trimmedName;
+  found.url = trimmedUrl;
+  await saveRawSubscriptions(items);
+  return { ...found, maskedUrl: maskUrl(found.url) };
+}
+
 export async function deleteSubscription(id: string): Promise<{ deleted: boolean }> {
   const items = await loadRawSubscriptions();
   if (id === 'env-default') throw new Error('环境订阅请通过 MIHOMO_LINK 管理');
@@ -252,14 +269,13 @@ export async function applySubscriptionUpdate(
   userInfo: SubscriptionUserInfo | null;
   reloadMessage?: string;
 }> {
-  if (!target.digest) throw new Error('请先预览订阅');
   const { items, item, url } = await resolveSubscriptionTarget(target);
 
   try {
     const { content, userInfo } = await fetchSubscriptionContent(url);
     const current = (await readCurrentConfig()).content;
     const plan = await planSubscription(content);
-    if (digestOf(item?.id, url, current, content, plan.prefs) !== target.digest) {
+    if (target.digest && digestOf(item?.id, url, current, content, plan.prefs) !== target.digest) {
       throw new Error('订阅源、订阅内容或本地配置已变化，请重新预览');
     }
     const result = await saveConfigContent(plan.content, {

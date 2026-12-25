@@ -19,7 +19,7 @@ import { useAppStore } from '../store/useAppStore';
 import type { ConnectionItem, ConnectionsPayload } from '../types/mihomo';
 
 type SortField = 'downloadSpeed' | 'uploadSpeed' | 'total' | 'start' | 'host';
-type BreakdownMode = 'host' | 'proxy' | 'rule';
+type BreakdownMode = 'host' | 'proxy' | 'rule' | 'client';
 
 export const ConnectionsView: React.FC = () => {
   const { proxies, pushToast } = useAppStore();
@@ -128,6 +128,8 @@ export const ConnectionsView: React.FC = () => {
         key = c.metadata.host || c.metadata.sniffHost || c.metadata.destinationIP || 'Unknown';
       } else if (breakdownMode === 'proxy') {
         key = c.chains[0] || 'DIRECT';
+      } else if (breakdownMode === 'client') {
+        key = c.metadata.sourceIP || 'Unknown';
       } else {
         key = c.rulePayload ? `${c.rule}(${c.rulePayload})` : c.rule || 'MATCH';
       }
@@ -171,6 +173,20 @@ export const ConnectionsView: React.FC = () => {
         title: t('conn.closeAllFailed'),
         detail: err instanceof Error ? err.message : String(err),
       });
+    }
+  };
+
+  const hasActiveFilter = Boolean(search.trim()) || networkFilter !== 'all';
+  const handleCloseFiltered = async () => {
+    if (tab !== 'active' || filtered.length === 0) return;
+    const targets = filtered.map((c) => c.id);
+    const results = await Promise.allSettled(targets.map((id) => mihomoApi.closeConnection(id)));
+    const ok = results.filter((r) => r.status === 'fulfilled').length;
+    if (ok > 0) {
+      pushToast({ kind: 'success', title: t('conn.closedFiltered', { n: ok }) });
+      if (selectedConn && targets.includes(selectedConn.id)) setSelectedId(null);
+    } else {
+      pushToast({ kind: 'warning', title: t('conn.closeOneFailed') });
     }
   };
 
@@ -236,13 +252,25 @@ export const ConnectionsView: React.FC = () => {
             </button>
           </div>
 
-          <HoldToConfirm
-            label={t('conn.closeAll')}
-            holdingLabel={t('conn.closeAllHold')}
-            variant="danger"
-            icon={<Trash2 className="w-3.5 h-3.5" />}
-            onConfirm={handleCloseAll}
-          />
+          <div className="flex items-center gap-2">
+            {tab === 'active' && hasActiveFilter && filtered.length > 0 && filtered.length < activeConns.length && (
+              <button
+                type="button"
+                onClick={() => void handleCloseFiltered()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/14 hover:bg-amber-500/22 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-semibold cursor-pointer transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>{t('conn.closeFiltered', { n: filtered.length })}</span>
+              </button>
+            )}
+            <HoldToConfirm
+              label={t('conn.closeAll')}
+              holdingLabel={t('conn.closeAllHold')}
+              variant="danger"
+              icon={<Trash2 className="w-3.5 h-3.5" />}
+              onConfirm={handleCloseAll}
+            />
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -305,6 +333,7 @@ export const ConnectionsView: React.FC = () => {
                       ['host', t('conn.topHost')],
                       ['proxy', t('conn.topProxy')],
                       ['rule', t('conn.topRule')],
+                      ['client', t('conn.topClient')],
                     ] as const
                   ).map(([k, lbl]) => (
                     <button
@@ -510,13 +539,18 @@ export const ConnectionsView: React.FC = () => {
                   [t('conn.meta.src'), `${selectedConn.metadata.sourceIP}:${selectedConn.metadata.sourcePort}`],
                   [
                     t('conn.meta.inbound'),
-                    `${selectedConn.metadata.type} (${selectedConn.metadata.network.toUpperCase()})`,
+                    `${selectedConn.metadata.inboundName ? `${selectedConn.metadata.inboundName} · ` : ''}${selectedConn.metadata.type} (${selectedConn.metadata.network.toUpperCase()})`,
                   ],
+                  [t('conn.meta.dnsMode'), selectedConn.metadata.dnsMode || '--'],
+                  [t('conn.meta.remoteDest'), selectedConn.metadata.remoteDestination || '--'],
                   [
                     t('conn.meta.rule'),
                     `${selectedConn.rule}${selectedConn.rulePayload ? ` → ${selectedConn.rulePayload}` : ''}`,
                   ],
                   [t('conn.meta.proc'), selectedConn.metadata.process || '--'],
+                  ...(selectedConn.metadata.processPath
+                    ? [[t('conn.meta.procPath'), selectedConn.metadata.processPath]]
+                    : []),
                   [t('conn.meta.start'), formatRelativeTime(selectedConn.start, lang)],
                   [
                     t('conn.meta.traffic'),

@@ -6,8 +6,8 @@ import { createTwoFilesPatch } from 'diff';
 import { config, getBackupsDir, getStudioDataDir } from '../config.js';
 import { preflightReplacement, hotReloadConfig, restartMihomo, stopMihomo, testKernelConfig } from './process.js';
 import {
-  flagStatus, planFlagChange, preferencesPath, prepareLiveChange, withOverrides,
-  type Preferences,
+  flagStatus, planFlagChange, preferencesPath, prepareLiveChange, syncEditorPreferences, withOverrides,
+  type Flag, type Preferences,
 } from './runtimeFlags.js';
 
 export interface ConfigValidation {
@@ -206,18 +206,23 @@ export async function saveConfigContent(
   backupName: string | null;
   validation: ConfigValidation;
   reloadMessage?: string;
+  syncedFlags?: Flag[];
 }> {
   const validation = validateYamlContent(content);
   if (!validation.valid) {
     throw new Error(`YAML 校验失败: ${validation.error}`);
   }
 
-  if (!options?.prefs) {
-    const effective = await withOverrides(content);
-    if (effective !== content && options?.backupLabel === 'editor') {
-      throw new Error('配置中有已固定的开关，请先在「持久化内核设置」恢复对应默认值');
+  let effectivePrefs = options?.prefs;
+  let syncedFlags: Flag[] = [];
+  if (!effectivePrefs) {
+    if (options?.backupLabel === 'editor') {
+      const synced = await syncEditorPreferences(content);
+      effectivePrefs = synced.prefs;
+      syncedFlags = synced.syncedFlags;
+    } else {
+      content = await withOverrides(content);
     }
-    content = effective;
   }
   const mode = options?.reloadMode ?? 'none';
   if (!['hot', 'restart', 'none'].includes(mode)) throw new Error('无效的重载方式');
@@ -228,9 +233,9 @@ export async function saveConfigContent(
   const stagedFlags = path.join(dir, 'flags.json');
   let keepRecovery = false;
   try {
-    if (options?.prefs) {
+    if (effectivePrefs) {
       await fs.mkdir(getStudioDataDir(), { recursive: true, mode: 0o700 });
-      await fs.writeFile(stagedFlags, JSON.stringify(options.prefs, null, 2) + '\n', { mode: 0o600 });
+      await fs.writeFile(stagedFlags, JSON.stringify(effectivePrefs, null, 2) + '\n', { mode: 0o600 });
     }
     await fs.writeFile(candidate, content, { mode: 0o600 });
     await testKernelConfig(path.join(config.mihomoDir, 'mihomo'), candidate);
@@ -254,10 +259,16 @@ export async function saveConfigContent(
       if (mode === 'restart') reloadMessage = (await restartMihomo({ replacement: 'apply' })).message;
       await backup?.publish();
       // Keep the old preferences until both the config and the kernel are ready.
-      if (options?.prefs) await fs.rename(stagedFlags, preferencesPath());
+      if (effectivePrefs) await fs.rename(stagedFlags, preferencesPath());
       // Retention is best effort after commit. A cleanup error must not roll back a working config.
       if (backupName) await pruneBackups(backupName).catch(() => {});
-      return { saved: true, backupName, validation, reloadMessage };
+      return {
+        saved: true,
+        backupName,
+        validation,
+        reloadMessage,
+        ...(syncedFlags.length ? { syncedFlags } : {}),
+      };
     } catch (err) {
       try {
         keepRecovery = true;

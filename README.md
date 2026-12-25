@@ -7,16 +7,16 @@
 
 ### 1. 社区全功能 External Controller
 - **态势总览（Mission Control）**：动态粒子流网络拓扑画布、实时上/下行波形图、内核内存监控、活跃连接概览、快捷操作坞。
-- **节点与代理组（Proxies & Node Arena）**：支持所有策略组切换、**并发竞速测速（带弹簧物理重排动画）**、延迟/名称/收藏/隐藏超时筛选、自定义测速 URL、Proxy Providers 流量配额进度条与到期倒计时。
-- **实时连接监控（Connections Inspector）**：虚拟列表实时流、画面冻结暂停、多维过滤、连接详情抽屉（代理链面包屑）、已关闭历史连接、**Top 域名/节点/规则流量分布**、长按蓄力防误触全量断开。
-- **分流规则与路由实验室（Rules & Route Lab）**：万级规则毫秒级检索、规则集合刷新、**交互式 DNS 查询与路由路径推演实验室**。
-- **双源实时日志（Live Logs）**：同时支持 Mihomo API WebSocket 日志流与宿主机 `runtime.log` SSE 流（即使内核崩溃也能实时看到启动日志）。
-- **交互体验**：`Light / Dark / System` 三态配色（支持跟随系统与 View Transitions 圆形波纹切换）、中英双语一键切换、原生支持 Mihomo `icon` 图片与清晰 Emoji/国旗头像、全局 `⌘K / Ctrl+K` 快捷指令面板、高危动作 **Hold-to-Confirm 长按蓄力开关**。
+- **节点与代理组（Proxies & Node Arena）**：支持所有策略组切换、**`URLTest` / `Fallback` 组临时固定与一键解除固定（Unfix）**、**并发竞速测速**、延迟/名称/收藏/隐藏超时/显示隐藏组筛选、自定义测速 URL 与超时、切换节点自动断开旧连接、Proxy Providers 批量更新、健康检查与流量配额进度条。
+- **实时连接监控（Connections Inspector）**：虚拟列表实时流、画面冻结暂停、多维过滤、**按筛选结果批量断开**、连接详情抽屉（代理链面包屑）、已关闭历史连接、**Top 域名/节点/规则/来源设备流量分布**、长按蓄力防误触全量断开。
+- **分流规则与路由实验室（Rules & Route Lab）**：万级规则毫秒级检索与类型/策略筛选、规则临时禁用/启用、**规则集合一键全部更新**、**基于本地 `rules/` 规则集与 DNS 解析的交互式路由推演实验室**。
+- **双源实时日志（Live Logs）**：同时支持 Mihomo API WebSocket 日志流与宿主机 `runtime.log` SSE 流，支持虚拟滚动、正/倒序切换与内核 `log-level` 一键同步。
+- **交互体验**：`Light / Dark / System` 三态配色（支持跟随系统与 View Transitions 圆形波纹切换）、中英双语一键切换、原生支持 Mihomo `icon` 图片与清晰 Emoji/国旗头像、真实 API 在线状态灯与退出登录入口、全局 `⌘K / Ctrl+K` 快捷指令面板。
 
 ### 2. 服务端运维中心（原有脚本的全面进化）
-- **进程与缓存控制**（升级自 `run_mhm.sh`）：启动 / 停止 / 重启 / 无中断热重载 / 清缓存重启（`-f`），升级为**精准路径匹配 PID**，不再全局 `pkill mihomo`。
-- **订阅与配置中心**（升级自 `sub_mhm.sh`）：多订阅源管理（自动兼容 `MIHOMO_LINK`）、YAML 校验、**统一 Diff 预览**、自动快照备份与一键回滚、内置 CodeMirror 6 在线 YAML 编辑器。
-- **内核版本升级**（升级自 `update_mhm.sh`）：GitHub Release 重定向零限流检测、SSE 实时下载/解压进度条、自动保留 `mihomo.bak` 一键回退。
+- **在线零中断刷新与进程控制**（升级自 `run_mhm.sh`）：通过 Mihomo API 一键刷新全部规则集、更新 GEO & ASN 数据库并清空 DNS/Fake-IP 缓存，实时展示 `Country.mmdb` / `ASN.mmdb` / `rules/` 文件大小与更新时间；精准路径匹配 PID 的启停与无中断热重载，并将强制清缓存重启（`-f`）收纳为高级故障恢复手段。
+- **订阅与配置中心**（升级自 `sub_mhm.sh`）：多订阅源管理（增删改、自动兼容 `MIHOMO_LINK`）、**一键更新并热重载**、可选 YAML Diff 预览、自动快照备份与一键回滚、内置 CodeMirror 6 在线 YAML 编辑器（自动同步已固定的持久化内核开关）。
+- **内核版本升级与运行参数**（升级自 `update_mhm.sh`）：GitHub Release 重定向零限流检测、SSE 实时下载/解压进度条、自动保留 `mihomo.bak` 一键回退；支持持久化开关与即时内核运行参数（`tun.enable`、`log-level`）管理。
 - **单端口安全代理与访问鉴权**：通过 `PANEL_SECRET` 一键启用控制台密钥锁，后端透传 `:9090` API 并自动注入 `MIHOMO_SECRET`，避免直接暴露 Mihomo API 端口。
 
 ## 快速开始
@@ -77,7 +77,7 @@ export PORT=9099
 ### 运维接口变更
 
 - 提交升级使用 `POST /api/ops/update`，请求体为 `{}` 或含 `version` 的 JSON。收到 202 后，用返回的 `id` 订阅 `GET /api/ops/update/stream?id=...`。进度仅保留当前或最后一次任务，断开连接不会取消任务。运维操作冲突时返回 409。
-- 先调用 `POST /api/ops/subscriptions/preview`，再将返回的 `digest` 与原订阅 ID 或 URL 一并提交给 `POST /api/ops/subscriptions/apply`。订阅源、远端内容、本地配置或服务实例变化后需要重新预览。环境订阅只保留在内存中。
+- 订阅更新支持直接一键调用 `POST /api/ops/subscriptions/apply`（传入 `id` 或 `url`），也支持先调用 `POST /api/ops/subscriptions/preview` 查看 Diff 后再携带 `digest` 校验提交。环境订阅只保留在内存中。
 - 浏览器的写操作须通过 `X-Studio-Instance` 携带 `/api/auth/status` 返回的 `instanceId`。切换实例后刷新页面，确认环境再执行操作。该标识只用于检测切换，不能代替鉴权。
 - 生产环境下，配置在替换前通过 Mihomo 的 `-t` 校验。启用了 HTTP 控制器的内核启动后会检查 API 就绪状态，请同步配置 `MIHOMO_API_URL` 与 `MIHOMO_SECRET`。未启用 HTTP 控制器时仅检查进程能否持续运行两秒。升级和回退需要预留同一文件系统下的暂存及备份空间。请只启动一个 Studio 实例管理同一目录，操作期间避免同时执行 CLI 修改该目录。
 
@@ -95,5 +95,9 @@ MIHOMO_TEST_BINARY=/path/to/mihomo npm test
 BROWSER_PATH=/usr/bin/chromium npm run test:browser
 ```
 
-## 原有 CLI 脚本
-仓库根目录保留了原有的 [run_mhm.sh](run_mhm.sh)、[sub_mhm.sh](sub_mhm.sh)、[update_mhm.sh](update_mhm.sh) 与 [common.sh](common.sh)，仍可按原方式在命令行直接使用。
+## 原有 CLI 脚本（无 Controller 环境友好，优先走 Mihomo API）
+仓库根目录保留并升级了 [run_mhm.sh](run_mhm.sh)、[sub_mhm.sh](sub_mhm.sh)、[update_mhm.sh](update_mhm.sh) 与 [common.sh](common.sh)：
+- `MIHOMO_DIR` 未设置时默认脚本所在目录，自动从 `config.yaml` 解析 `external-controller` 与 `secret`。
+- `./run_mhm.sh --refresh`（`-u`）：通过 Mihomo API 零中断刷新全部规则集/代理集、更新 GEO/ASN 并清理 DNS/Fake-IP 缓存；另支持 `--reload`、`--status`、`--start`、`--stop`、`-f|--flush`。
+- `./sub_mhm.sh [--restart] [--refresh]`：下载后先通过 `mihomo -t` 校验再备份替换，优先走 API 无中断热重载并在失败时自动还原。
+- `./update_mhm.sh [-y|--yes] [--check] [--rollback]`：自动识别架构，升级前预检 `-v` 与 `-t`，备份 `mihomo.bak` 并在启动失败时自动回滚。

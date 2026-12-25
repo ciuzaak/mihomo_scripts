@@ -536,11 +536,11 @@ test('built UI: retry auth, cookie streams, reconnect both views and apply only 
   await flagState('IPv6', false);
   await flagState('LAN', true);
   await button('Subscriptions').click();
-  const apply = button('Fetch & Hot Reload');
-  assert.equal(await apply.isDisabled(), true);
+  const apply = button('Update & Hot Reload');
+  assert.equal(await apply.isDisabled(), false);
   await button('Preview Diff').click();
   await page.getByText(/Preview includes pinned settings/).waitFor();
-  await apply.click();
+  await button('Apply Preview').click();
   await page.waitForFunction(() => document.body.textContent.includes('config-'));
   const saved = await fs.readFile(path.join(dir, 'config.yaml'), 'utf8');
   assert.match(saved, /ipv6: false/);
