@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import yaml from 'js-yaml';
 import { mockVersion } from './sandbox.js';
 import { config } from '../config.js';
+import { flushRuleCache } from './ruleCache.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -405,8 +406,6 @@ export async function startMihomo(options?: {
 
 export async function flushCacheFiles(): Promise<{ removed: string[] }> {
   const targets = [
-    'rules',
-    'rule_provider',
     'ASN.mmdb',
     'Country.mmdb',
     'country.mmdb',
@@ -416,12 +415,12 @@ export async function flushCacheFiles(): Promise<{ removed: string[] }> {
     'GeoSite.dat',
     'geosite.dat',
   ];
-  const removed: string[] = [];
+  const removed = await flushRuleCache(config.mihomoDir);
 
   for (const name of targets) {
     const full = path.join(config.mihomoDir, name);
-    if (await pathExists(full)) {
-      await fs.rm(full, { recursive: true, force: true });
+    if ((await fs.lstat(full).catch(() => null))?.isFile()) {
+      await fs.unlink(full);
       removed.push(name);
     }
   }

@@ -623,7 +623,10 @@ export const ServerOpsView: React.FC<{ draft: React.RefObject<EditorDraft | null
                     runOp('refresh-all', async () => {
                       await mihomoApi.updateGeo();
                       const { ok, total } = await refreshAllRuleProviders();
-                      await Promise.allSettled([mihomoApi.flushDns(), mihomoApi.flushFakeIp()]);
+                      const caches = await Promise.allSettled([mihomoApi.flushDns(), mihomoApi.flushFakeIp()]);
+                      for (const result of caches) {
+                        if (result.status === 'rejected') throw result.reason;
+                      }
                       return t('overview.refreshAllDone', { ok, total });
                     })
                   }

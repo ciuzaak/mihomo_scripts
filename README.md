@@ -97,7 +97,8 @@ BROWSER_PATH=/usr/bin/chromium npm run test:browser
 
 ## 原有 CLI 脚本（无 Controller 环境友好，优先走 Mihomo API）
 仓库根目录保留并升级了 [run_mhm.sh](run_mhm.sh)、[sub_mhm.sh](sub_mhm.sh)、[update_mhm.sh](update_mhm.sh) 与 [common.sh](common.sh)：
-- `MIHOMO_DIR` 未设置时默认脚本所在目录，自动从 `config.yaml` 解析 `external-controller` 与 `secret`。
+- `MIHOMO_DIR` 未设置时默认脚本所在目录。CLI 仅自动连接本机回环地址，监听通配地址时使用 127.0.0.1。连接其他地址请显式指定可信的 `MIHOMO_API_URL`。使用环境变量 `MIHOMO_SECRET` 时，若订阅更改控制器地址，也需显式指定该 URL。
+- 清缓存仅移除常用 GEO 数据文件和当前 HTTP 规则集的自动生成缓存，保留手写规则、显式指定的路径和符号链接。CLI 缺少 Node.js 或未执行 `npm run build:server` 时会保留规则目录并提示原因。
 - `./run_mhm.sh --refresh`（`-u`）：通过 Mihomo API 零中断刷新全部规则集/代理集、更新 GEO/ASN 并清理 DNS/Fake-IP 缓存；另支持 `--reload`、`--status`、`--start`、`--stop`、`-f|--flush`。
 - `./sub_mhm.sh [--restart] [--refresh]`：下载后先通过 `mihomo -t` 校验再备份替换，优先走 API 无中断热重载并在失败时自动还原。
 - `./update_mhm.sh [-y|--yes] [--check] [--rollback]`：自动识别架构，升级前预检 `-v` 与 `-t`，备份 `mihomo.bak` 并在启动失败时自动回滚。

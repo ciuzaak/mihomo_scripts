@@ -288,7 +288,9 @@ export function registerOpsRoutes(app: FastifyInstance): void {
       rules?: RouteRuleInput[];
       ips?: string[];
     };
-    if (typeof body.domain !== 'string' || !Array.isArray(body.rules)) {
+    if (typeof body.domain !== 'string' || !Array.isArray(body.rules) ||
+        body.rules.some((rule) => typeof rule?.type !== 'string' || typeof rule.proxy !== 'string' ||
+          (rule.payload != null && typeof rule.payload !== 'string'))) {
       return reply.code(400).send({ error: '缺少 domain 或 rules 参数' });
     }
     return matchRouteLocally(

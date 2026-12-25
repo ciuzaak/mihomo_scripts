@@ -168,25 +168,11 @@ export const ProxiesView: React.FC = () => {
     return list;
   }, [activeGroup, proxies, search, hideTimeout, onlyFav, sortBy, delays, favorites]);
 
-  const closeGroupConnections = async (groupName: string) => {
-    try {
-      const payload = await mihomoApi.connections();
-      const targets = (payload.connections || []).filter((c) => c.chains.includes(groupName));
-      if (targets.length === 0) return 0;
-      await Promise.allSettled(targets.map((c) => mihomoApi.closeConnection(c.id)));
-      return targets.length;
-    } catch {
-      return 0;
-    }
-  };
-
   const handleSelectNode = async (nodeName: string) => {
     if (!activeGroup) return;
     const isAutoGroup = activeGroup.type !== 'Selector';
     try {
-      const verified = await selectAndVerifyProxy(activeGroup.name, nodeName);
-      const closedCount =
-        verified && autoCloseOnSwitch ? await closeGroupConnections(activeGroup.name) : 0;
+      const { verified, closedCount } = await selectAndVerifyProxy(activeGroup.name, nodeName);
       pushToast({
         kind: verified ? 'success' : 'warning',
         title: t(

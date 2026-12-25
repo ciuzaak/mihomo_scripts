@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { defaultRulePath } from './ruleCache.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import yaml from 'js-yaml';
@@ -10,6 +10,8 @@ export interface RouteRuleInput {
   payload: string;
   proxy: string;
   size?: number;
+  disabled?: boolean;
+  extra?: { disabled?: boolean };
 }
 
 export interface RouteMatchResult {
@@ -82,24 +84,30 @@ function matchDomainPattern(domain: string, pattern: string): boolean {
   return domain === p;
 }
 
-function matchSingleRule(typeRaw: string, payloadRaw: string, domain: string, ips: string[]): boolean {
-  const type = typeRaw.trim().toUpperCase();
+// The controller emits DomainSuffix, RuleSet, IPCIDR, etc. YAML uses hyphens.
+function ruleType(raw: string): string {
+  return raw.trim().toUpperCase().replaceAll('-', '');
+}
+
+// null means the available domain and IPv4 answers cannot decide this rule.
+function matchSingleRule(type: string, payloadRaw: string, domain: string, ips: string[]): boolean | null {
   const payload = payloadRaw.trim().toLowerCase();
   if (type === 'DOMAIN') return domain === payload;
-  if (type === 'DOMAIN-SUFFIX') return domain === payload || domain.endsWith(`.${payload}`);
-  if (type === 'DOMAIN-KEYWORD') return Boolean(payload) && domain.includes(payload);
-  if (type === 'DOMAIN-REGEX') {
+  if (type === 'DOMAINSUFFIX') return domain === payload || domain.endsWith(`.${payload}`);
+  if (type === 'DOMAINKEYWORD') return Boolean(payload) && domain.includes(payload);
+  if (type === 'DOMAINREGEX') {
     try {
       return new RegExp(payloadRaw.trim(), 'i').test(domain);
     } catch {
-      return false;
+      return null;
     }
   }
-  if (type === 'IP-CIDR' || type === 'IP-CIDR6') {
+  if (type === 'IPCIDR') {
     const cidr = payloadRaw.trim().split(',')[0];
+    if (!ips.length || cidr.includes(':')) return null;
     return ips.some((ip) => matchIpv4Cidr(ip, cidr));
   }
-  return false;
+  return null;
 }
 
 async function resolveProviderFile(def: ProviderDef): Promise<string | null> {
@@ -108,8 +116,7 @@ async function resolveProviderFile(def: ProviderDef): Promise<string | null> {
   if (def.path) {
     target = path.resolve(baseDir, def.path);
   } else if (def.url) {
-    const hash = crypto.createHash('md5').update(def.url).digest('hex');
-    target = path.join(baseDir, 'rules', hash);
+    target = path.join(baseDir, defaultRulePath(def.url));
   } else {
     return null;
   }
@@ -120,8 +127,11 @@ async function resolveProviderFile(def: ProviderDef): Promise<string | null> {
   return realTarget;
 }
 
-function parseRuleSetLines(raw: string, format: string): string[] {
+function parseRuleSetLines(raw: string, format: string): string[] | null {
   if (format === 'yaml' || format === 'yml') {
+    // Mihomo's line-based YAML provider loader ignores inline payload arrays.
+    // Avoid claiming a match based solely on js-yaml accepting that syntax.
+    if (/^\s*payload:[ \t]*\[/m.test(raw)) return null;
     try {
       const parsed = yaml.load(raw) as { payload?: unknown } | unknown[];
       if (Array.isArray(parsed)) return parsed.map(String);
@@ -162,25 +172,25 @@ async function matchRuleProvider(
 
   const behavior = (def.behavior || 'classical').toLowerCase();
   const entries = parseRuleSetLines(raw, format);
+  if (!entries) return { status: 'unresolved' };
+  let unresolved = false;
 
   for (const entry of entries) {
     if (behavior === 'domain') {
       if (matchDomainPattern(domain, entry)) {
         return { status: 'matched', subRule: `${providerName}: ${entry}` };
       }
-    } else if (behavior === 'ipcidr') {
-      if (ips.some((ip) => matchIpv4Cidr(ip, entry))) {
-        return { status: 'matched', subRule: `${providerName}: ${entry}` };
-      }
     } else {
       // classical: TYPE,PAYLOAD[,no-resolve]
-      const parts = entry.split(',');
-      if (parts.length >= 2 && matchSingleRule(parts[0], parts[1], domain, ips)) {
+      const [type, payload] = behavior === 'ipcidr' ? ['IPCIDR', entry] : entry.split(',');
+      const match = payload ? matchSingleRule(ruleType(type), payload, domain, ips) : null;
+      if (match === null) unresolved = true;
+      if (match) {
         return { status: 'matched', subRule: `${providerName}: ${entry}` };
       }
     }
   }
-  return { status: 'no-match' };
+  return { status: unresolved ? 'unresolved' : 'no-match' };
 }
 
 export async function matchRouteLocally(
@@ -220,63 +230,31 @@ export async function matchRouteLocally(
   >();
 
   for (const rule of rules) {
-    const type = rule.type.toUpperCase();
-    if (type === 'MATCH') {
-      return {
-        domain,
-        matchedRule: rule,
-        matchedSubRule: null,
-        unresolvedBeforeMatch,
-        confidence: unresolvedBeforeMatch.length > 0 ? 'possible-earlier-dynamic' : 'exact',
-      };
-    }
-
-    if (
-      type === 'DOMAIN' ||
-      type === 'DOMAIN-SUFFIX' ||
-      type === 'DOMAIN-KEYWORD' ||
-      type === 'DOMAIN-REGEX' ||
-      type === 'IP-CIDR' ||
-      type === 'IP-CIDR6'
-    ) {
-      if (matchSingleRule(type, rule.payload || '', domain, effectiveIps)) {
-        return {
-          domain,
-          matchedRule: rule,
-          matchedSubRule: null,
-          unresolvedBeforeMatch,
-          confidence: unresolvedBeforeMatch.length > 0 ? 'possible-earlier-dynamic' : 'exact',
-        };
-      }
-      continue;
-    }
-
-    if (type === 'RULE-SET') {
+    if (rule.extra?.disabled || rule.disabled) continue;
+    const type = ruleType(rule.type);
+    let matchedSubRule: string | null = null;
+    if (type === 'RULESET') {
       const name = rule.payload || '';
-      let res = providerCache.get(name);
-      if (!res) {
-        res = await matchRuleProvider(name, providerDefs[name], domain, effectiveIps);
-        providerCache.set(name, res);
+      let result = providerCache.get(name);
+      if (!result) {
+        result = await matchRuleProvider(name, providerDefs[name], domain, effectiveIps);
+        providerCache.set(name, result);
       }
-      if (res.status === 'matched') {
-        return {
-          domain,
-          matchedRule: rule,
-          matchedSubRule: res.subRule,
-          unresolvedBeforeMatch,
-          confidence: unresolvedBeforeMatch.length > 0 ? 'possible-earlier-dynamic' : 'exact',
-        };
-      }
-      if (res.status === 'unresolved') {
-        unresolvedBeforeMatch.push(rule);
-      }
-      continue;
+      if (result.status === 'unresolved') unresolvedBeforeMatch.push(rule);
+      if (result.status !== 'matched') continue;
+      matchedSubRule = result.subRule;
+    } else if (type !== 'MATCH') {
+      const match = matchSingleRule(type, rule.payload || '', domain, effectiveIps);
+      if (match === null) unresolvedBeforeMatch.push(rule);
+      if (!match) continue;
     }
-
-    // Dynamic rules that require kernel GeoDB / process / ASN context
-    if (type === 'GEOIP' || type === 'GEOSITE' || type === 'IP-ASN' || type === 'AND' || type === 'OR' || type === 'NOT') {
-      unresolvedBeforeMatch.push(rule);
-    }
+    return {
+      domain,
+      matchedRule: rule,
+      matchedSubRule,
+      unresolvedBeforeMatch,
+      confidence: unresolvedBeforeMatch.length > 0 ? 'possible-earlier-dynamic' : 'exact',
+    };
   }
 
   return {

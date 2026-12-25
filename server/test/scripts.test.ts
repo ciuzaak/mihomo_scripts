@@ -20,6 +20,8 @@ function runBash(
     const child = spawn('bash', [path.join(repoRoot, script), ...args], {
       env: {
         ...process.env,
+        MIHOMO_API_URL: '',
+        MIHOMO_SECRET: '',
         NO_PROXY: '127.0.0.1,localhost',
         no_proxy: '127.0.0.1,localhost',
         ...env,
@@ -54,8 +56,15 @@ test('all shell scripts pass bash -n syntax validation', () => {
 test('run_mhm.sh uses Mihomo API for --reload and --refresh, and accurately flushes local files', linux, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mihomo-sh-run-'));
   const calls: string[] = [];
+  let failedCache = '';
   const server = http.createServer((req, res) => {
     calls.push(`${req.method} ${req.url}`);
+    if (req.url === '/invalid/version') return res.end('{"version":"v1.19.35"}');
+    if (req.url === '/invalid/providers/rules') return res.end('invalid JSON');
+    if (failedCache && req.url === failedCache) {
+      res.statusCode = 500;
+      return res.end();
+    }
     if (req.url === '/version') {
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify({ version: 'v1.19.35' }));
@@ -119,9 +128,22 @@ test('run_mhm.sh uses Mihomo API for --reload and --refresh, and accurately flus
   assert.ok(calls.includes('POST /cache/dns/flush'));
   assert.ok(calls.includes('POST /cache/fakeip/flush'));
 
+  for (const failed of ['dns', 'fakeip']) {
+    failedCache = `/cache/${failed}/flush`;
+    const failure = await runBash('run_mhm.sh', ['--flush-dns'], { MIHOMO_DIR: dir });
+    assert.equal(failure.status, 1);
+    assert.match(failure.stderr, new RegExp('Failed to flush ' + failed));
+    assert.deepEqual(calls.slice(-2), ['POST /cache/dns/flush', 'POST /cache/fakeip/flush']);
+  }
+  failedCache = '';
+  const invalidList = await runBash('run_mhm.sh', ['--refresh-rules'], {
+    MIHOMO_DIR: dir, MIHOMO_API_URL: `http://127.0.0.1:${port}/invalid`,
+  });
+  assert.equal(invalidList.status, 1);
+
   const flushRes = await runBash('run_mhm.sh', ['--flush'], { MIHOMO_DIR: dir });
   assert.equal(flushRes.status, 0, flushRes.stderr);
-  await assert.rejects(fs.access(path.join(dir, 'rules')));
+  assert.equal(await fs.readFile(path.join(dir, 'rules', 'abc'), 'utf8'), 'DOMAIN,example.com\n');
   await assert.rejects(fs.access(path.join(dir, 'Country.mmdb')));
   await assert.rejects(fs.access(path.join(dir, 'ASN.mmdb')));
 });
@@ -130,6 +152,8 @@ test('sub_mhm.sh validates candidate before overwrite and hot-reloads via API', 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mihomo-sh-sub-'));
   let subBody = 'mode: global\nexternal-controller: 127.0.0.1:PORT\n';
   let reloadHits = 0;
+  let reloadCode = 204;
+  let lastAuth: string | undefined;
 
   const server = http.createServer((req, res) => {
     if (req.url === '/sub') {
@@ -142,7 +166,8 @@ test('sub_mhm.sh validates candidate before overwrite and hot-reloads via API', 
     }
     if (req.url === '/configs?force=true' && req.method === 'PUT') {
       reloadHits++;
-      res.statusCode = 204;
+      lastAuth = req.headers.authorization;
+      res.statusCode = reloadCode;
       return res.end();
     }
     res.statusCode = 404;
@@ -172,6 +197,37 @@ test('sub_mhm.sh validates candidate before overwrite and hot-reloads via API', 
   assert.equal(reloadHits, 1);
   assert.equal(await fs.readFile(path.join(dir, 'config.yaml'), 'utf8'), subBody);
   assert.equal(await fs.readFile(path.join(dir, 'config.yaml.bak'), 'utf8'), initialCfg);
+
+  const env = { MIHOMO_DIR: dir, MIHOMO_LINK: `http://127.0.0.1:${port}/sub` };
+  const before = subBody;
+  subBody = initialCfg;
+  for (const code of [500, 200, 302]) {
+    reloadCode = code;
+    const failure = await runBash('sub_mhm.sh', [], env);
+    assert.equal(failure.status, 1, failure.stdout);
+    assert.doesNotMatch(failure.stdout, /Hot-reloaded/);
+    assert.equal(await fs.readFile(path.join(dir, 'config.yaml'), 'utf8'), before);
+  }
+  reloadCode = 204;
+  let otherHits = 0;
+  const other = http.createServer((_req, res) => { otherHits++; res.end(); });
+  other.listen(0, '127.0.0.1');
+  await once(other, 'listening');
+  t.after(() => { other.close(); });
+  const otherPort = (other.address() as { port: number }).port;
+  subBody = `mode: global\nexternal-controller: 127.0.0.1:${otherPort}\nsecret: new\n`;
+  const rejected = await runBash('sub_mhm.sh', [], { ...env, MIHOMO_SECRET: 'original' });
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /Pin MIHOMO_API_URL/);
+  assert.equal(await fs.readFile(path.join(dir, 'config.yaml'), 'utf8'), before);
+  const pinned = await runBash('sub_mhm.sh', [], { ...env, MIHOMO_SECRET: 'original', MIHOMO_API_URL: `http://127.0.0.1:${port}` });
+  assert.equal(pinned.status, 0, pinned.stderr);
+  assert.equal(lastAuth, 'Bearer original');
+  await fs.writeFile(path.join(dir, 'config.yaml'), before);
+  const unpinned = await runBash('sub_mhm.sh', [], env);
+  assert.equal(unpinned.status, 0, unpinned.stderr);
+  assert.equal(lastAuth, undefined);
+  assert.equal(otherHits, 0);
 
   // Invalid subscription (mock-kernel rejects files containing "reject-config"): must NOT overwrite
   subBody = 'reject-config\n';

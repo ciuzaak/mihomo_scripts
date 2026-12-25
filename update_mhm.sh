@@ -36,6 +36,7 @@ detect_arch() {
 }
 
 install_binary_safely() {
+    resolve_mihomo_api || return 1
     local candidate="$1"
     local expected_version="$2"
     local save_backup="$3"

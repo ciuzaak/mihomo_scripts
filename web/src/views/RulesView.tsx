@@ -24,6 +24,7 @@ function simulateRuleMatch(domain: string, rules: RuleItem[]) {
   let unresolved: string | null = null;
   if (clean) {
     for (const rule of rules) {
+      if (rule.disabled) continue;
       // The API can use DomainSuffix while YAML uses DOMAIN-SUFFIX.
       const type = rule.type.toUpperCase().replaceAll('-', '');
       const payload = (rule.payload || '').toLowerCase();
@@ -100,7 +101,13 @@ export const RulesView: React.FC = () => {
       if (!Array.isArray(rRes?.rules) || rRes.rules.some((rule) =>
         typeof rule?.type !== 'string' || typeof rule.proxy !== 'string' ||
         (rule.payload != null && typeof rule.payload !== 'string'))) throw new Error(t('rules.fetchFailed'));
-      setRules(rRes.rules);
+      const providerMap = pRes.providers as Record<string, RuleProvider>;
+      setRules(rRes.rules.map((rule) => ({
+        ...rule,
+        disabled: rule.extra?.disabled ?? rule.disabled ?? false,
+        size: rule.type.toUpperCase().replaceAll('-', '') === 'RULESET'
+          ? providerMap?.[rule.payload]?.ruleCount ?? rule.size : rule.size,
+      })));
       setProviders(Object.values(pRes.providers || {}));
     } catch (err) {
       if (version !== dataVersion.current) return;
@@ -185,13 +192,15 @@ export const RulesView: React.FC = () => {
     let unresolvedCount = 0;
 
     try {
-      const matchRes: RouteMatchResult = await opsApi.matchRoute({ domain: clean, rules, ips });
+      const activeRules = rules.filter((rule) => !rule.disabled).map(({ type, payload, proxy }) => ({ type, payload, proxy }));
+      const matchRes: RouteMatchResult = await opsApi.matchRoute({ domain: clean, rules: activeRules, ips });
       if (version !== dataVersion.current) return;
       matchedRule = matchRes.matchedRule;
       matchedSubRule = matchRes.matchedSubRule;
       unresolvedCount = matchRes.unresolvedBeforeMatch.length;
       unresolved = matchRes.unresolvedBeforeMatch[0]?.type ?? null;
     } catch {
+      if (version !== dataVersion.current) return;
       const fallback = simulateRuleMatch(clean, rules);
       matchedRule = fallback.matchedRule;
       unresolved = fallback.unresolved;
@@ -256,10 +265,8 @@ export const RulesView: React.FC = () => {
     setTogglingIdx(origIndex);
     try {
       const nextDisabled = !currentlyDisabled;
-      await mihomoApi.disableRules({ [origIndex]: nextDisabled });
-      setRules((prev) =>
-        prev.map((r, i) => (i === origIndex ? { ...r, disabled: nextDisabled } : r)),
-      );
+      await mihomoApi.disableRules({ [rules[origIndex].index ?? origIndex]: nextDisabled });
+      await loadData();
       pushToast({
         kind: 'success',
         title: t('rules.toggled', {
@@ -517,7 +524,7 @@ export const RulesView: React.FC = () => {
           </div>
         </div>
 
-        <div ref={listRef} className="h-[460px] overflow-y-auto">
+        <div ref={listRef} role="list" className="h-[460px] overflow-y-auto">
           <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }}>
             {rowVirtualizer.getVirtualItems().map((vRow) => {
               const { rule, origIndex } = indexedFiltered[vRow.index];
@@ -528,6 +535,7 @@ export const RulesView: React.FC = () => {
               return (
                 <div
                   key={`${origIndex}-${rule.type}-${rule.payload}`}
+                  role="listitem"
                   style={{
                     position: 'absolute',
                     top: 0,
@@ -574,7 +582,7 @@ export const RulesView: React.FC = () => {
                     </span>
                     <button
                       type="button"
-                      disabled={togglingIdx === origIndex}
+                      disabled={togglingIdx !== null}
                       onClick={() => void handleToggleRule(origIndex, isDisabled)}
                       title={t(isDisabled ? 'rules.toggleEnable' : 'rules.toggleDisable')}
                       className={`p-1.5 rounded-lg transition-colors cursor-pointer ${

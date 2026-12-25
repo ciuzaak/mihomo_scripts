@@ -130,6 +130,8 @@ export interface ConnectionsPayload {
 }
 
 export interface RuleItem {
+  index?: number;
+  extra?: { disabled?: boolean };
   type: string;
   payload: string;
   proxy: string;

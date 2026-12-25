@@ -23,6 +23,7 @@ _yaml_top_scalar() {
     awk -v k="${key}" '
         $0 ~ "^" k ":[ \t]*" {
             sub("^" k ":[ \t]*", "")
+            sub(/\r$/, "")
             sub(/[ \t]+#.*$/, "")
             gsub(/^[ \t]+|[ \t]+$/, "")
             if ((substr($0, 1, 1) == "\"" && substr($0, length($0), 1) == "\"") ||
@@ -35,34 +36,55 @@ _yaml_top_scalar() {
     ' "${file}"
 }
 
-# Resolve MIHOMO_API_URL and MIHOMO_SECRET from env or config.yaml
+# Keep explicit overrides separate from values discovered on disk.
+_mihomo_env_url="${MIHOMO_API_URL:-}"
+_mihomo_env_secret="${MIHOMO_SECRET:-}"
+_mihomo_api_resolved=0
+
+reset_mihomo_api() {
+    MIHOMO_API_URL="${_mihomo_env_url}"
+    MIHOMO_SECRET="${_mihomo_env_secret}"
+    _mihomo_api_resolved=0
+}
+
 resolve_mihomo_api() {
+    # An empty endpoint or secret is part of the snapshot too. Never re-read
+    # it from a subscription after config.yaml has been replaced.
+    [[ "${_mihomo_api_resolved:-0}" == 1 ]] && return 0
     if [[ -z "${MIHOMO_API_URL:-}" ]]; then
-        local ctrl
-        ctrl="$(_yaml_top_scalar "external-controller")"
+        local ctrl url
+        ctrl="$(_yaml_top_scalar "external-controller" "${1:-}")"
         if [[ -n "${ctrl}" ]]; then
             case "${ctrl}" in
                 http://*|https://*)
-                    MIHOMO_API_URL="${ctrl}"
+                    url="${ctrl}"
                     ;;
                 :*)
-                    MIHOMO_API_URL="http://127.0.0.1${ctrl}"
+                    url="http://127.0.0.1${ctrl}"
                     ;;
                 0.0.0.0:*|\[::\]:*)
-                    MIHOMO_API_URL="http://127.0.0.1:${ctrl##*:}"
+                    url="http://127.0.0.1:${ctrl##*:}"
                     ;;
                 *)
-                    MIHOMO_API_URL="http://${ctrl}"
+                    url="http://${ctrl}"
                     ;;
             esac
+            # Only an explicit environment override may target a non-local
+            # controller. Never attach a bearer token to a provider-chosen URL.
+            if [[ ! "${url}" =~ ^https?://(127\.0\.0\.1|localhost|\[::1\]):[0-9]+/?$ ]]; then
+                echo "Error: Non-local or invalid controller. Set MIHOMO_API_URL explicitly." >&2
+                return 1
+            fi
+            MIHOMO_API_URL="${url}"
         fi
     fi
     MIHOMO_API_URL="${MIHOMO_API_URL:-}"
     MIHOMO_API_URL="${MIHOMO_API_URL%/}"
     if [[ -z "${MIHOMO_SECRET:-}" ]]; then
-        MIHOMO_SECRET="$(_yaml_top_scalar "secret")"
+        MIHOMO_SECRET="$(_yaml_top_scalar "secret" "${1:-}")"
     fi
     export MIHOMO_API_URL MIHOMO_SECRET
+    _mihomo_api_resolved=1
 }
 
 # Call Mihomo REST API: mihomo_api <METHOD> <PATH> [JSON_BODY] [MAX_TIME]
@@ -71,11 +93,12 @@ mihomo_api() {
     local endpoint="$2"
     local body="${3:-}"
     local max_time="${4:-15}"
-    resolve_mihomo_api
+    local expected="${5:-}"
+    resolve_mihomo_api || return 1
     [[ -n "${MIHOMO_API_URL}" ]] || return 1
 
     local args=(
-        --fail --silent --show-error
+        --fail --silent --show-error --globoff
         --noproxy '127.0.0.1,localhost,::1'
         --connect-timeout 5
         --max-time "${max_time}"
@@ -87,13 +110,24 @@ mihomo_api() {
     if [[ -n "${body}" ]]; then
         args+=(-H "Content-Type: application/json" -d "${body}")
     fi
-    curl "${args[@]}" "${MIHOMO_API_URL}${endpoint}"
+    if [[ -n "${expected}" ]]; then
+        local status
+        status=$(curl -q "${args[@]}" -o /dev/null -w '%{http_code}' "${MIHOMO_API_URL}${endpoint}") || return 1
+        if [[ "${status}" != "${expected}" ]]; then
+            echo "Error: ${method} ${endpoint} returned HTTP ${status} (expected ${expected})" >&2
+            return 1
+        fi
+    else
+        curl -q "${args[@]}" "${MIHOMO_API_URL}${endpoint}"
+    fi
 }
 
 mihomo_api_ready() {
-    resolve_mihomo_api
+    resolve_mihomo_api || return 1
     [[ -n "${MIHOMO_API_URL}" ]] || return 1
-    mihomo_api GET /version "" 3 >/dev/null 2>&1
+    local version
+    version=$(mihomo_api GET /version "" 3 2>/dev/null) || return 1
+    [[ "${version}" =~ \"version\"[[:space:]]*:[[:space:]]*\"[^\"]+\" ]]
 }
 
 # Find PIDs belonging strictly to ${MIHOMO_DIR}/mihomo with -d ${MIHOMO_DIR}
@@ -228,10 +262,10 @@ start_mihomo() {
         return 1
     fi
 
-    nohup "${MIHOMO_DIR}/mihomo" -d "${MIHOMO_DIR}" </dev/null >> "${MIHOMO_DIR}/runtime.log" 2>&1 &
+    resolve_mihomo_api || return 1
+    (cd "${MIHOMO_DIR}" && exec nohup "${MIHOMO_DIR}/mihomo" -d "${MIHOMO_DIR}") </dev/null >> "${MIHOMO_DIR}/runtime.log" 2>&1 &
     local pid=$!
 
-    resolve_mihomo_api
     local has_ctrl=0
     [[ -n "${MIHOMO_API_URL:-}" ]] && has_ctrl=1
 
@@ -242,15 +276,18 @@ start_mihomo() {
             echo "Error: Mihomo exited immediately on startup. Check ${MIHOMO_DIR}/runtime.log" >&2
             return 1
         fi
+        # An unrelated responder must not hide a candidate that exits during startup.
+        if (( i < 4 )); then continue; fi
         if [[ "${has_ctrl}" -eq 1 ]]; then
             local ver_json
             if ver_json="$(mihomo_api GET /version "" 2 2>/dev/null)"; then
-                if [[ -z "${expected_version}" || "${ver_json}" == *"${expected_version#v}"* ]]; then
+                if [[ "${ver_json}" =~ \"version\"[[:space:]]*:[[:space:]]*\"[^\"]+\" ]] &&
+                    [[ -z "${expected_version}" || "${ver_json}" == *"${expected_version#v}"* ]]; then
                     echo "Started mihomo (PID: ${pid}, API ready)"
                     return 0
                 fi
             fi
-        elif [[ "${i}" -ge 4 ]]; then
+        else
             echo "Started mihomo (PID: ${pid})"
             return 0
         fi
@@ -265,13 +302,17 @@ start_mihomo() {
 
 # Restart mihomo service safely (targeted PID + config check)
 restart_mihomo() {
+    # A cold start reads the newly installed file. Discard the old API pair
+    # together so the new endpoint never receives the old config's secret.
+    reset_mihomo_api
+    resolve_mihomo_api || return 1
     if [[ -f "${MIHOMO_DIR}/config.yaml" ]]; then
         if ! validate_config "${MIHOMO_DIR}/config.yaml"; then
             echo "Error: Config validation failed; aborting restart." >&2
             return 1
         fi
     fi
-    stop_mihomo
+    stop_mihomo || return 1
     sleep 0.2
     start_mihomo
 }
@@ -281,7 +322,7 @@ hot_reload_mihomo() {
     local escaped_path
     escaped_path="${MIHOMO_DIR//\\/\\\\}"
     escaped_path="${escaped_path//\"/\\\"}"
-    mihomo_api PUT "/configs?force=true" "{\"path\":\"${escaped_path}/config.yaml\"}" 15 >/dev/null
+    mihomo_api PUT "/configs?force=true" "{\"path\":\"${escaped_path}/config.yaml\"}" 15 204 || return 1
     echo "Hot-reloaded config.yaml via Mihomo API"
 }
 
@@ -291,6 +332,10 @@ reload_or_restart_mihomo() {
     if [[ "${force_restart}" != "1" ]] && mihomo_api_ready; then
         if hot_reload_mihomo; then
             return 0
+        fi
+        if [[ -z "$(find_mihomo_pids)" ]]; then
+            echo "Error: API hot-reload failed and no managed process can be restarted." >&2
+            return 1
         fi
         echo "Warning: API hot-reload failed, falling back to restart..." >&2
     fi
@@ -330,8 +375,9 @@ refresh_rule_providers_via_api() {
         echo "Error: Mihomo API is not reachable (${MIHOMO_API_URL:-unset})." >&2
         return 1
     fi
-    local json
-    json="$(mihomo_api GET /providers/rules "" 15)"
+    local json names
+    json="$(mihomo_api GET /providers/rules "" 15)" || return 1
+    names="$(_extract_provider_names "${json}")" || return 1
     local ok=0 total=0 name encoded
     while IFS=$'\t' read -r name encoded; do
         [[ -n "${name}" ]] || continue
@@ -342,7 +388,7 @@ refresh_rule_providers_via_api() {
         else
             echo "  [FAIL] rule-provider: ${name}" >&2
         fi
-    done < <(_extract_provider_names "${json}")
+    done <<< "${names}"
     echo "Rule providers refreshed: ${ok}/${total}"
     [[ "${ok}" -eq "${total}" ]]
 }
@@ -352,8 +398,9 @@ refresh_proxy_providers_via_api() {
         echo "Error: Mihomo API is not reachable (${MIHOMO_API_URL:-unset})." >&2
         return 1
     fi
-    local json
-    json="$(mihomo_api GET /providers/proxies "" 15)"
+    local json names
+    json="$(mihomo_api GET /providers/proxies "" 15)" || return 1
+    names="$(_extract_provider_names "${json}")" || return 1
     local ok=0 total=0 name encoded
     while IFS=$'\t' read -r name encoded; do
         [[ -n "${name}" ]] || continue
@@ -364,7 +411,7 @@ refresh_proxy_providers_via_api() {
         else
             echo "  [FAIL] proxy-provider: ${name}" >&2
         fi
-    done < <(_extract_provider_names "${json}")
+    done <<< "${names}"
     if [[ "${total}" -gt 0 ]]; then
         echo "Proxy providers refreshed: ${ok}/${total}"
     fi
@@ -376,7 +423,7 @@ refresh_geo_via_api() {
         echo "Error: Mihomo API is not reachable (${MIHOMO_API_URL:-unset})." >&2
         return 1
     fi
-    mihomo_api POST /configs/geo "" 120 >/dev/null
+    mihomo_api POST /configs/geo "" 120 >/dev/null || return 1
     echo "Geo & ASN databases updated via Mihomo API"
 }
 
@@ -385,16 +432,32 @@ flush_dns_and_fakeip_via_api() {
         echo "Error: Mihomo API is not reachable (${MIHOMO_API_URL:-unset})." >&2
         return 1
     fi
-    mihomo_api POST /cache/dns/flush "" 15 >/dev/null && echo "Flushed DNS cache via API" || true
-    mihomo_api POST /cache/fakeip/flush "" 15 >/dev/null && echo "Flushed Fake-IP cache via API" || true
+    local cache failed=0
+    for cache in dns fakeip; do
+        if mihomo_api POST "/cache/${cache}/flush" "" 15 204; then
+            echo "Flushed ${cache} cache via API"
+        else
+            echo "Error: Failed to flush ${cache} cache" >&2
+            failed=1
+        fi
+    done
+    return "${failed}"
 }
 
 flush_local_cache_files() {
     local removed=()
     local target
-    for target in rules rule_provider ASN.mmdb Country.mmdb country.mmdb geoip.metadb GeoIP.dat geoip.dat GeoSite.dat geosite.dat; do
-        if [[ -e "${MIHOMO_DIR}/${target}" ]]; then
-            rm -rf "${MIHOMO_DIR}/${target}"
+    local helper="${SCRIPT_DIR}/server/dist/flushRules.js"
+    if [[ -d "${MIHOMO_DIR}/rules" ]]; then
+        if command -v node >/dev/null && [[ -f "${helper}" ]]; then
+            node "${helper}" || return 1
+        else
+            echo "Keeping rules/ intact: install Node.js and run npm run build:server to identify HTTP caches." >&2
+        fi
+    fi
+    for target in ASN.mmdb Country.mmdb country.mmdb geoip.metadb GeoIP.dat geoip.dat GeoSite.dat geosite.dat; do
+        if [[ -f "${MIHOMO_DIR}/${target}" && ! -L "${MIHOMO_DIR}/${target}" ]]; then
+            rm -f -- "${MIHOMO_DIR}/${target}" || return 1
             removed+=("${target}")
         fi
     done

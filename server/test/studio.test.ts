@@ -357,18 +357,68 @@ test('proxy timeout scales for geo/provider endpoints, dataFiles reports real fi
     'mail.google.com',
     [
       { type: 'GEOIP', payload: 'LAN', proxy: 'DIRECT' },
-      { type: 'RULE-SET', payload: 'Google', proxy: 'Proxy' },
+      { type: 'RuleSet', payload: 'Google', proxy: 'Proxy' },
       { type: 'MATCH', payload: '', proxy: 'DIRECT' },
     ],
   );
-  assert.equal(matchRes.matchedRule?.type, 'RULE-SET');
+  assert.equal(matchRes.matchedRule?.type, 'RuleSet');
   assert.equal(matchRes.matchedRule?.payload, 'Google');
   assert.match(matchRes.matchedSubRule || '', /DOMAIN-SUFFIX,google\.com/);
   assert.equal(matchRes.unresolvedBeforeMatch.length, 1);
 
+  const custom = path.join(dir, 'rules', 'custom.yaml');
+  await fs.writeFile(custom, 'payload: []');
+  await fs.appendFile(path.join(dir, 'config.yaml'), '  Local:\n    type: file\n    path: ./rules/custom.yaml\n');
   const flushed = await flushCacheFiles();
-  assert.ok(flushed.removed.includes('rules'));
+  assert.ok(flushed.removed.includes(`rules/${hash}`));
+  await assert.rejects(fs.access(path.join(dir, 'rules', hash)));
+  assert.equal(await fs.readFile(custom, 'utf8'), 'payload: []');
+  await fs.writeFile(custom, 'payload: ["DOMAIN,example.org"]');
+  const inline = await matchRouteLocally('example.org', [
+    { type: 'RULE-SET', payload: 'Local', proxy: 'Proxy' },
+    { type: 'MATCH', payload: '', proxy: 'DIRECT' },
+  ]);
+  assert.equal(inline.confidence, 'possible-earlier-dynamic');
+  assert.equal(inline.matchedRule?.proxy, 'DIRECT');
   assert.ok(flushed.removed.includes('Country.mmdb'));
+});
+
+test('Route Lab normalizes controller types, skips disabled rules and flags uncertain paths', async (t) => {
+  await setup(t);
+  const rules = [
+    { type: 'Domain', payload: 'www.test.invalid', proxy: 'wrong', extra: { disabled: true } },
+    { type: 'DOMAIN-SUFFIX', payload: 'invalid', proxy: 'wrong', disabled: true },
+    { type: 'DomainSuffix', payload: 'test.invalid', proxy: 'suffix' },
+    { type: 'DomainKeyword', payload: 'keyword', proxy: 'keyword' },
+    { type: 'IPCIDR', payload: '10.1.0.0/16', proxy: 'ip' },
+    { type: 'Match', payload: '', proxy: 'default' },
+  ];
+  for (const [domain, expected] of [['www.test.invalid', 'suffix'], ['keyword.invalid', 'keyword'], ['10.1.2.3', 'ip']]) {
+    const result = await matchRouteLocally(domain, rules);
+    assert.equal(result.matchedRule?.proxy, expected);
+    assert.equal(result.confidence, 'exact');
+  }
+  assert.equal((await matchRouteLocally('unknown.invalid', rules)).confidence, 'possible-earlier-dynamic');
+});
+
+test('flush preserves shared file providers, symlinks and directories named like databases', linux, async (t) => {
+  const dir = await setup(t);
+  const url = 'https://example.invalid/rule';
+  const { defaultRulePath } = await import('../src/ops/ruleCache.js');
+  const relative = defaultRulePath(url);
+  const target = path.join(dir, relative);
+  await fs.mkdir(path.dirname(target));
+  await fs.mkdir(path.join(dir, 'ASN.mmdb'));
+  await fs.writeFile(target, 'local');
+  const configFile = path.join(dir, 'config.yaml');
+  const remote = `rule-providers:\n  remote: {type: http, url: "${url}"}\n`;
+  await fs.writeFile(configFile, remote + `  local: {type: file, path: "./${relative}"}\n`);
+  assert.deepEqual((await flushCacheFiles()).removed, []);
+  await fs.writeFile(configFile, remote);
+  await fs.rename(path.join(dir, 'rules'), path.join(dir, 'private'));
+  await fs.symlink('private', path.join(dir, 'rules'));
+  assert.deepEqual((await flushCacheFiles()).removed, []);
+  assert.equal(await fs.readFile(target, 'utf8'), 'local');
 });
 
 test('log tail caps huge lines and preserves the final UTF-8 and CRLF lines', async (t) => {

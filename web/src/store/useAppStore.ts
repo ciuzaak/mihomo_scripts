@@ -315,7 +315,15 @@ let selectionQueue = Promise.resolve();
 export function selectAndVerifyProxy(group: string, name: string) {
   const { authStatus } = useAppStore.getState();
   const write = selectionQueue.then(async () => {
-    if (!authStatus || useAppStore.getState().authStatus !== authStatus) throw new Error('会话已变更');
+    const state = useAppStore.getState();
+    if (!authStatus || state.authStatus !== authStatus) throw new Error('会话已变更');
+    // Snapshot inside the queue, before the PUT. Connections created after it
+    // may already use the new node and must never be included in this batch.
+    const previous = state.proxies[group]?.now;
+    const snapshot = state.autoCloseOnSwitch && previous && previous !== name
+      ? await mihomoApi.connections().catch(() => null) : null;
+    const targets = (snapshot?.connections ?? []).filter((c) => c.chains.includes(group));
+    if (useAppStore.getState().authStatus !== authStatus) throw new Error('会话已变更');
     proxyRevision++;
     try {
       await mihomoApi.selectProxy(group, name);
@@ -325,9 +333,12 @@ export function selectAndVerifyProxy(group: string, name: string) {
       }
       throw error;
     }
-    if (useAppStore.getState().authStatus !== authStatus) return false;
+    if (useAppStore.getState().authStatus !== authStatus) return { verified: false, closedCount: 0 };
     const nodes = await refreshProxies().catch(() => null);
-    return nodes?.[group]?.now === name;
+    const verified = nodes?.[group]?.now === name;
+    if (!verified || useAppStore.getState().authStatus !== authStatus) return { verified: false, closedCount: 0 };
+    const results = await Promise.allSettled(targets.map((c) => mihomoApi.closeConnection(c.id)));
+    return { verified, closedCount: results.filter((r) => r.status === 'fulfilled').length };
   });
   selectionQueue = write.then(() => {}, () => {});
   return write;

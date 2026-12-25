@@ -55,6 +55,18 @@ if ! curl -fsSL --connect-timeout 10 --max-time 30 "${MIHOMO_LINK}" -o "${candid
 fi
 chmod 600 "${candidate}"
 
+# Bind the API to the currently installed config, including headless installs.
+# A subsequent CLI invocation must not rediscover a changed address and send
+# an environment secret there either.
+if [[ -n "${MIHOMO_SECRET:-}" && -z "${MIHOMO_API_URL:-}" ]] &&
+    [[ "$(_yaml_top_scalar external-controller)" != "$(_yaml_top_scalar external-controller "${candidate}")" ]]; then
+    echo "Error: Subscription changes external-controller. Pin MIHOMO_API_URL before updating." >&2
+    exit 1
+fi
+# Validate the candidate endpoint without making any requests to it.
+(resolve_mihomo_api "${candidate}")
+resolve_mihomo_api
+
 # Once Studio manages settings, keep them across command-line updates too.
 if [[ -f "${MIHOMO_DIR}/.mihomo-studio/runtime-flags.json" ]]; then
     helper="${SCRIPT_DIR}/server/dist/applySubscription.js"
@@ -62,9 +74,8 @@ if [[ -f "${MIHOMO_DIR}/.mihomo-studio/runtime-flags.json" ]]; then
         echo "Studio overrides detected. Install Node.js and run npm run build:server first." >&2
         exit 1
     fi
-    resolve_mihomo_api
     helper_args=("${candidate}")
-    [[ "${force_restart}" -eq 1 ]] && helper_args+=(--restart)
+    [[ "${force_restart}" -eq 1 || -z "${MIHOMO_API_URL}" ]] && helper_args+=(--restart)
     OPS_MODE=production HOST=127.0.0.1 MIHOMO_DIR="${MIHOMO_DIR}" \
         MIHOMO_API_URL="${MIHOMO_API_URL:-http://127.0.0.1:9090}" \
         MIHOMO_SECRET="${MIHOMO_SECRET:-}" \
@@ -91,13 +102,21 @@ else
         echo "Error: Failed to apply new config; restoring backup..." >&2
         if [[ "${had_existing}" -eq 1 && -f "${backup_path}" ]]; then
             cp -p "${backup_path}" "${config_path}"
-            reload_or_restart_mihomo "${force_restart}" || true
+            reset_mihomo_api
+            reload_or_restart_mihomo "${force_restart}" || echo "Error: Could not confirm recovery." >&2
+        else
+            rm -f -- "${config_path}"
         fi
         exit 1
     fi
 fi
 
-if [[ "${refresh_after}" -eq 1 ]] && mihomo_api_ready; then
-    refresh_geo_via_api || true
-    refresh_rule_providers_via_api || true
+if [[ "${refresh_after}" -eq 1 ]]; then
+    failed=0
+    refresh_geo_via_api || failed=1
+    refresh_rule_providers_via_api || failed=1
+    if (( failed )); then
+        echo "Error: Config applied, but online refresh was incomplete." >&2
+        exit 1
+    fi
 fi

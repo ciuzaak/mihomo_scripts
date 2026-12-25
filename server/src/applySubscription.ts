@@ -9,10 +9,11 @@ import { planSubscription } from './ops/runtimeFlags.js';
 async function isApiReachable(): Promise<boolean> {
   try {
     const res = await fetch(`${config.mihomoApiUrl}/version`, {
+      redirect: 'error',
       headers: config.mihomoSecret ? { Authorization: `Bearer ${config.mihomoSecret}` } : {},
       signal: AbortSignal.timeout(1500),
     });
-    return res.ok;
+    return res.status === 200 && typeof (await res.json() as { version?: string }).version === 'string';
   } catch {
     return false;
   }

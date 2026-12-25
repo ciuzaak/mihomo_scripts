@@ -138,6 +138,8 @@ case "${action}" in
     restart)
         if [[ "${do_flush}" -eq 1 ]]; then
             echo "Tip: For routine updates without downtime, prefer '$0 --refresh'."
+            resolve_mihomo_api
+            validate_config "${MIHOMO_DIR}/config.yaml"
             flush_local_cache_files
         fi
         restart_mihomo
